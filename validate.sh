@@ -34,7 +34,8 @@ if ! uv run python -m font_builder.validate "${fonts[@]}"; then
 fi
 
 log "fontbakery check-universal を実行"
-if ! uv run fontbakery check-universal "${fonts[@]}" -l WARN -x file_size; then
+# 上流フォント固有の片側大文字・小文字や記号類（ⓐ〜ⓩ, ƒ, IPA 等）を削除せずに保持する
+if ! uv run fontbakery check-universal "${fonts[@]}" -l WARN -x file_size -x case_mapping; then
     EXIT_CODE=1
 fi
 

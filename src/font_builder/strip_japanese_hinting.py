@@ -15,6 +15,7 @@ JAPANESE_RANGES: tuple[tuple[int, int], ...] = (
     (0x4E00, 0x9FFF),  # CJK Unified Ideographs
     (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
     (0xFF00, 0xFFEF),  # Halfwidth and Fullwidth Forms
+    (0x20000, 0x2FA1F),  # CJK Unified Ideographs Extensions B-G & Compatibility Supplement
 )
 
 
@@ -58,6 +59,13 @@ def _collect_target_glyphs(font: TTFont) -> set[str]:
     initial = {
         glyph_name for codepoint, glyph_name in cmap.items() if _is_japanese_codepoint(codepoint)
     }
+    for subtable in font["cmap"].tables:
+        if subtable.format != 14:
+            continue
+        for entries in subtable.uvsDict.values():
+            for codepoint, glyph_name in entries:
+                if glyph_name is not None and _is_japanese_codepoint(codepoint):
+                    initial.add(glyph_name)
     return _expand_components(font, initial)
 
 

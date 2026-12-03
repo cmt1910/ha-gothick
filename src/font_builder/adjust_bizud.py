@@ -50,8 +50,26 @@ def glyph_codepoints(glyph) -> list[int]:
     return codepoints
 
 
-def classify_codepoint(codepoint: int, source_width: int, target_upm: int) -> str:
-    if in_ranges(codepoint, LATIN_REMOVE_RANGES) and codepoint not in KEEP_LATIN_CODEPOINTS:
+def _encoded_codepoints(font) -> set[int]:
+    codepoints: set[int] = set()
+    for glyph in font.glyphs():
+        if not glyph.isWorthOutputting():
+            continue
+        codepoints.update(glyph_codepoints(glyph))
+    return codepoints
+
+
+def classify_codepoint(
+    codepoint: int,
+    source_width: int,
+    target_upm: int,
+    hack_codepoints: set[int] | frozenset[int] | None = None,
+) -> str:
+    if (
+        in_ranges(codepoint, LATIN_REMOVE_RANGES)
+        and codepoint not in KEEP_LATIN_CODEPOINTS
+        and (hack_codepoints is None or codepoint in hack_codepoints)
+    ):
         return "exclude"
     if codepoint in COMBINING_KANA_MARKS:
         return "zero_kana_mark"
@@ -76,11 +94,12 @@ def resolve_glyph_kind(
     codepoints: list[int],
     source_width: int,
     target_upm: int,
+    hack_codepoints: set[int] | frozenset[int] | None = None,
 ) -> tuple[str, bool]:
     if not codepoints:
         return classify_unencoded(source_width, target_upm), False
 
-    kinds = [classify_codepoint(cp, source_width, target_upm) for cp in codepoints]
+    kinds = [classify_codepoint(cp, source_width, target_upm, hack_codepoints) for cp in codepoints]
     unique_kinds = set(kinds)
     if len(unique_kinds) == 1:
         return kinds[0], False
@@ -93,6 +112,73 @@ def resolve_glyph_kind(
         if preferred in non_excluded:
             return preferred, True
     return non_excluded[0], True
+
+
+def _partition_altuni(
+    glyph,
+    primary_cp: int,
+    kind_by_cp: dict[int, str],
+) -> tuple[list[tuple[int, int, int]], list[int]]:
+    primary_kind = kind_by_cp[primary_cp]
+    kept_altuni: list[tuple[int, int, int]] = []
+    split_cps: list[int] = []
+    for alt in getattr(glyph, "altuni", None) or ():
+        if not alt:
+            continue
+        uni = alt[0]
+        vs = alt[1] if len(alt) > 1 else -1
+        if uni is not None and uni >= 0 and vs in (-1, None):
+            cp = int(uni)
+            if cp != primary_cp and kind_by_cp.get(cp) != primary_kind:
+                if cp not in split_cps:
+                    split_cps.append(cp)
+                continue
+        kept_altuni.append(alt)
+    return kept_altuni, split_cps
+
+
+def separate_conflicting_altuni(
+    font,
+    target_upm: int,
+    hack_codepoints: set[int] | frozenset[int] | None = None,
+) -> list[str]:
+    separated: list[str] = []
+    for glyph in list(font.glyphs()):
+        if not glyph.isWorthOutputting():
+            continue
+        codepoints = glyph_codepoints(glyph)
+        if len(codepoints) <= 1:
+            continue
+
+        source_width = int(glyph.width)
+        kind_by_cp = {
+            cp: classify_codepoint(cp, source_width, target_upm, hack_codepoints)
+            for cp in codepoints
+        }
+        if len(set(kind_by_cp.values())) <= 1:
+            continue
+
+        primary_cp = int(glyph.unicode) if glyph.unicode >= 0 else codepoints[0]
+        kept_altuni, split_cps = _partition_altuni(glyph, primary_cp, kind_by_cp)
+        if not split_cps:
+            continue
+
+        glyph.altuni = tuple(kept_altuni) or None
+        source_name = glyph.glyphname
+        for cp in split_cps:
+            if kind_by_cp[cp] == "exclude":
+                continue
+            font.selection.none()
+            font.selection.select(source_name)
+            font.copy()
+            new_glyph = font.createChar(cp)
+            font.selection.none()
+            font.selection.select(new_glyph.glyphname)
+            font.paste()
+            new_glyph.width = source_width
+            separated.append(f"{source_name} -> U+{cp:04X} ({kind_by_cp[cp]})")
+
+    return separated
 
 
 def fit_glyph_virtual_body(
@@ -193,8 +279,10 @@ def _adjust_all_glyphs(
     font,
     config: BuildConfig,
     y_offset: float,
-) -> tuple[Counter[str], list[str], list[str]]:
+    hack_codepoints: set[int] | frozenset[int] | None = None,
+) -> tuple[Counter[str], list[str], list[str], list[str]]:
     metrics = config.metrics
+    separated = separate_conflicting_altuni(font, metrics.upm, hack_codepoints)
     counts: Counter[str] = Counter()
     conflicts: list[str] = []
     unclassified_encoded: list[str] = []
@@ -207,7 +295,12 @@ def _adjust_all_glyphs(
 
         codepoints = glyph_codepoints(glyph)
         source_width = int(glyph.width)
-        kind, has_conflict = resolve_glyph_kind(codepoints, source_width, metrics.upm)
+        kind, has_conflict = resolve_glyph_kind(
+            codepoints,
+            source_width,
+            metrics.upm,
+            hack_codepoints,
+        )
         if has_conflict:
             cp_labels = ",".join(f"U+{cp:04X}" for cp in codepoints)
             conflicts.append(f"{glyph.glyphname} ({cp_labels}) -> {kind}")
@@ -218,7 +311,7 @@ def _adjust_all_glyphs(
             unclassified_encoded.append(f"{glyph.glyphname} ({cp_labels}, w={source_width})")
         counts[kind] += 1
 
-    return counts, conflicts, unclassified_encoded
+    return counts, conflicts, unclassified_encoded, separated
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -228,14 +321,26 @@ def main(argv: list[str] | None = None) -> int:
     target_upm = config.metrics.upm
     visual_scale = config.metrics.bizud_visual_scale
     source_path = config.bizud_source_path(args.weight)
+    hack_path = config.hack_source_path(args.weight)
     output = output_path(config, args.weight)
     output.parent.mkdir(parents=True, exist_ok=True)
+
+    hack_font = fontforge_module.open(str(hack_path))
+    try:
+        hack_codepoints = frozenset(_encoded_codepoints(hack_font))
+    finally:
+        hack_font.close()
 
     font = fontforge_module.open(str(source_path))
     source_upm = int(font.em)
     scale_upm(font, target_upm)
     y_offset = compute_y_offset(font, config, visual_scale)
-    counts, conflicts, unclassified_encoded = _adjust_all_glyphs(font, config, y_offset)
+    counts, conflicts, unclassified_encoded, separated = _adjust_all_glyphs(
+        font,
+        config,
+        y_offset,
+        hack_codepoints=hack_codepoints,
+    )
 
     font.save(str(output))
     y_offset_source = "config" if config.metrics.y_offset is not None else "auto"
@@ -248,9 +353,10 @@ def main(argv: list[str] | None = None) -> int:
         f"[adjust_bizud] full={counts['full']} half={counts['half']} "
         f"zero_kana={counts['zero_kana_mark']} zero_latin={counts['zero_latin_mark']} "
         f"zero_kept={counts['zero_keep']} removed={counts['exclude']} "
-        f"unclassified={counts['unclassified']}",
+        f"unclassified={counts['unclassified']} separated_altuni={len(separated)}",
     )
     for label, entries in (
+        ("separated", separated),
         ("conflict", conflicts),
         ("unclassified", unclassified_encoded),
     ):

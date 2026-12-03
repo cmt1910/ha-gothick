@@ -10,12 +10,15 @@ from pathlib import Path
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
+from font_builder.common import stage_path
 from font_builder.config import BuildConfig, load_config
 from font_builder.ft_utils import (
     collect_ligature_components,
     compute_ligature_caret_positions,
     compute_x_avg_char_width,
 )
+from font_builder.patch_nerd import iter_target_codepoints as iter_nerd_target_codepoints
+from font_builder.patch_tables import EXPLICIT_EXCLUDED_CODEPOINTS
 
 LEFT_ALIGNED_PUNCTUATION = (
     0x3001,  # ideographic comma
@@ -43,6 +46,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Validate HA-Gothick artifacts.")
     parser.add_argument("fonts", nargs="+", help="Font file(s) to validate")
     parser.add_argument("--config", default="config/config.yaml", help="Path to config.yaml")
+    parser.add_argument(
+        "--diff-report",
+        action="store_true",
+        help="Print stage-by-stage cmap and UVS diff summary",
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -53,6 +61,8 @@ def main() -> None:
         font_path = Path(font_arg)
         font = TTFont(str(font_path))
         loaded.append((font_path, font))
+        if args.diff_report:
+            _print_stage_diff_report(font, config, font_path)
         errors = validate_font(font, config, font_path=font_path)
         if errors:
             failed = True
@@ -91,6 +101,7 @@ def validate_font(
     errors.extend(_check_all_glyph_widths(font, metrics))
     errors.extend(_check_combining_marks(font, cmap, metrics))
     errors.extend(_check_punctuation_balance(font, cmap))
+    errors.extend(_check_source_mapping_preservation(font, config))
     if font_path is not None:
         errors.extend(_check_shaping(font_path, metrics))
     return errors
@@ -353,6 +364,7 @@ def _check_shaping(font_path: Path, metrics) -> list[str]:
         ("は\u309A", metrics.full_width, 1),
         ("か\u309A", metrics.full_width, 1),
         ("あ\u3099", metrics.full_width, 2),
+        ("ABCあいうがか\u3099123", metrics.half_width * 6 + metrics.full_width * 5, 11),
     )
     for text, expected_advance, expected_len in cases:
         completed = subprocess.run(
@@ -371,7 +383,167 @@ def _check_shaping(font_path: Path, metrics) -> list[str]:
                 f"Shaping mismatch for {text!r}: count={len(glyphs)} (expected {expected_len}), "
                 f"advance={total_advance} (expected {expected_advance}), raw={glyphs}",
             )
+
+    errors.extend(_check_uvs_shaping(hb_shape, font_path, metrics))
     return errors
+
+
+def _check_uvs_shaping(hb_shape: str, font_path: Path, metrics) -> list[str]:
+    base_res = subprocess.run(
+        [hb_shape, "--output-format=json", str(font_path), "\u5026"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    ivs_res = subprocess.run(
+        [hb_shape, "--output-format=json", str(font_path), "\u5026\U000E0100"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if base_res.returncode != 0 or ivs_res.returncode != 0:
+        return ["hb-shape failed during UVS shaping check"]
+    base_glyphs = json.loads(base_res.stdout)
+    ivs_glyphs = json.loads(ivs_res.stdout)
+    if len(ivs_glyphs) != 1 or int(ivs_glyphs[0]["ax"]) != metrics.full_width:
+        return [f"IVS shaping width mismatch for U+5026+U+E0100: {ivs_glyphs}"]
+    if base_glyphs and ivs_glyphs[0]["g"] == base_glyphs[0]["g"]:
+        return [f"IVS U+5026+U+E0100 did not select variant glyph: {ivs_glyphs}"]
+    return []
+
+
+def _extract_uvs_map(font: TTFont) -> dict[tuple[int, int], str | None]:
+    uvs: dict[tuple[int, int], str | None] = {}
+    for table in font["cmap"].tables:
+        if table.format != 14:
+            continue
+        for selector, entries in table.uvsDict.items():
+            for codepoint, glyph_name in entries:
+                uvs[(codepoint, selector)] = glyph_name
+    return uvs
+
+
+def _infer_weight(font: TTFont, config: BuildConfig) -> str | None:
+    subfamily = font["name"].getDebugName(2)
+    if not subfamily:
+        return None
+    for weight_cfg in config.weights:
+        if weight_cfg.name.lower() == subfamily.lower():
+            return weight_cfg.name
+    return None
+
+
+def _expected_source_mappings(
+    config: BuildConfig,
+    weight: str,
+) -> tuple[set[int], set[tuple[int, int]]] | None:
+    hack_path = config.hack_source_path(weight)
+    bizud_path = config.bizud_source_path(weight)
+    nerd_path = config.nerd_source_path()
+    if not (hack_path.exists() and bizud_path.exists() and nerd_path.exists()):
+        return None
+
+    hack_font = TTFont(str(hack_path))
+    bizud_font = TTFont(str(bizud_path))
+    nerd_font = TTFont(str(nerd_path))
+    try:
+        nerd_targets = set(iter_nerd_target_codepoints(config))
+        expected_cps = (
+            set(hack_font.getBestCmap() or {})
+            | set(bizud_font.getBestCmap() or {})
+            | (set(nerd_font.getBestCmap() or {}) & nerd_targets)
+        ) - EXPLICIT_EXCLUDED_CODEPOINTS
+
+        expected_uvs: set[tuple[int, int]] = set()
+        for src_font in (hack_font, bizud_font, nerd_font):
+            for cp, vs in _extract_uvs_map(src_font):
+                if cp in expected_cps:
+                    expected_uvs.add((cp, vs))
+        return expected_cps, expected_uvs
+    finally:
+        hack_font.close()
+        bizud_font.close()
+        nerd_font.close()
+
+
+def _check_source_mapping_preservation(font: TTFont, config: BuildConfig) -> list[str]:
+    weight = _infer_weight(font, config)
+    if weight is None:
+        return []
+    expected = _expected_source_mappings(config, weight)
+    if expected is None:
+        return []
+
+    expected_cps, expected_uvs = expected
+    actual_cmap = font.getBestCmap() or {}
+    actual_cps = set(actual_cmap)
+    errors: list[str] = []
+
+    missing_cps = sorted(expected_cps - actual_cps)
+    if missing_cps:
+        sample = ", ".join(f"U+{cp:04X}" for cp in missing_cps[:10])
+        errors.append(f"Unexplained missing codepoints: {len(missing_cps)} ({sample})")
+
+    actual_uvs = _extract_uvs_map(font)
+    glyph_order = set(font.getGlyphOrder())
+    if not expected_uvs:
+        if actual_uvs:
+            errors.append(
+                f"Unexpected cmap format 14 entries without source UVS: {len(actual_uvs)}",
+            )
+        return errors
+
+    missing_uvs = sorted(expected_uvs - set(actual_uvs))
+    if missing_uvs:
+        sample = ", ".join(f"U+{cp:04X}+U+{vs:04X}" for cp, vs in missing_uvs[:10])
+        errors.append(f"Missing UVS entries: {len(missing_uvs)} ({sample})")
+
+    extra_uvs = sorted(set(actual_uvs) - expected_uvs)
+    if extra_uvs:
+        sample = ", ".join(f"U+{cp:04X}+U+{vs:04X}" for cp, vs in extra_uvs[:10])
+        errors.append(f"Unexpected UVS entries not in sources: {len(extra_uvs)} ({sample})")
+
+    broken_targets = [
+        f"U+{cp:04X}+U+{vs:04X}->{glyph_name}"
+        for (cp, vs), glyph_name in actual_uvs.items()
+        if glyph_name is not None and glyph_name not in glyph_order
+    ]
+    if broken_targets:
+        sample = ", ".join(broken_targets[:10])
+        errors.append(f"UVS entries referencing missing glyphs: {len(broken_targets)} ({sample})")
+
+    return errors
+
+
+def _print_stage_diff_report(font: TTFont, config: BuildConfig, font_path: Path) -> None:
+    weight = _infer_weight(font, config)
+    if weight is None:
+        return
+    expected = _expected_source_mappings(config, weight)
+    if expected is None:
+        return
+    expected_cps, expected_uvs = expected
+    excluded = ", ".join(f"U+{cp:04X}" for cp in sorted(EXPLICIT_EXCLUDED_CODEPOINTS))
+    print(
+        f"[diff] {font_path.name} ({weight}): "
+        f"expected_cmap={len(expected_cps)}, expected_uvs={len(expected_uvs)}, "
+        f"explicit_excluded=[{excluded}]",
+    )
+    for stage in ("merged", "nerd_patched", "patched", "optimized", "finalized"):
+        p = stage_path(config, stage, weight, ".ttf")
+        if not p.exists():
+            continue
+        stage_font = TTFont(str(p))
+        try:
+            scmap = stage_font.getBestCmap() or {}
+            suvs = _extract_uvs_map(stage_font)
+            nondef = sum(1 for target in suvs.values() if target is not None)
+            print(
+                f"  stage={stage:12s} glyphs={len(stage_font.getGlyphOrder()):5d} "
+                f"cmap={len(scmap):5d} uvs={len(suvs):5d} (nondef={nondef})",
+            )
+        finally:
+            stage_font.close()
 
 
 def _check_typo_ascender(font: TTFont) -> list[str]:

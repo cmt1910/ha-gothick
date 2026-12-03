@@ -8,6 +8,7 @@ from pathlib import Path
 from fontTools import subset
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
+from fontTools.ttLib.tables._c_m_a_p import cmap_format_14
 
 from font_builder.common import stage_path
 from font_builder.config import BuildConfig, load_config
@@ -20,6 +21,7 @@ from font_builder.ft_utils import (
 _FS_SELECTION_BOLD = 1 << 5
 _FS_SELECTION_REGULAR = 1 << 6
 _FS_SELECTION_USE_TYPO_METRICS = 1 << 7
+EXPLICIT_EXCLUDED_CODEPOINTS = frozenset({0x00AD})
 
 
 def main() -> None:
@@ -101,6 +103,10 @@ def patch_tables(font: TTFont, config: BuildConfig, weight: str) -> None:
     head.macStyle = 1 if weight.lower() == "bold" else 0
     head.fontRevision = float(opentype_version)
 
+    bizud_sfd = stage_path(config, "bizud_adjusted", weight, ".sfd")
+    if bizud_sfd.exists():
+        restore_uvs_from_sfd(font, bizud_sfd)
+
     _subset_font(font)
     post = font["post"]
     post.isFixedPitch = 1 if metrics.is_fixed_pitch else 0
@@ -135,9 +141,68 @@ def _format_opentype_version(version: str) -> str:
     return f"{major}.{(minor * 100 + patch):03d}"
 
 
+def extract_uvs_from_sfd(sfd_path: Path) -> dict[tuple[int, int], str]:
+    text = sfd_path.read_text(encoding="utf-8", errors="replace")
+    uvs_map: dict[tuple[int, int], str] = {}
+    for block in text.split("StartChar: ")[1:]:
+        glyph_name = block.splitlines()[0].strip()
+        for match in re.finditer(r"^AltUni2:\s*(.+)$", block, flags=re.MULTILINE):
+            for token in match.group(1).split():
+                parts = token.split(".")
+                if len(parts) < 2 or parts[1].lower() == "ffffffff":
+                    continue
+                uvs_map[(int(parts[0], 16), int(parts[1], 16))] = glyph_name
+    return uvs_map
+
+
+def restore_uvs_from_sfd(font: TTFont, sfd_path: Path) -> int:
+    uvs_map = extract_uvs_from_sfd(sfd_path)
+    if not uvs_map:
+        return 0
+
+    best_cmap = font.getBestCmap() or {}
+    glyph_order = set(font.getGlyphOrder())
+    uvs_dict: dict[int, list[tuple[int, str | None]]] = {}
+    restored = 0
+
+    for (codepoint, selector), glyph_name in sorted(uvs_map.items()):
+        if codepoint in EXPLICIT_EXCLUDED_CODEPOINTS or codepoint not in best_cmap:
+            continue
+        if glyph_name not in glyph_order:
+            continue
+        target = None if best_cmap[codepoint] == glyph_name else glyph_name
+        uvs_dict.setdefault(selector, []).append((codepoint, target))
+        restored += 1
+
+    if not uvs_dict:
+        return 0
+
+    cmap_table = font["cmap"]
+    cmap_table.tables = [table for table in cmap_table.tables if table.format != 14]
+    subtable = cmap_format_14(14)
+    subtable.platformID = 0
+    subtable.platEncID = 5
+    subtable.language = 0
+    subtable.cmap = {}
+    subtable.uvsDict = uvs_dict
+    cmap_table.tables.append(subtable)
+    return restored
+
+
+def _uvs_selector_codepoints(font: TTFont) -> set[int]:
+    selectors: set[int] = set()
+    for table in font["cmap"].tables:
+        if table.format == 14:
+            selectors.update(table.uvsDict.keys())
+    return selectors
+
+
 def _subset_font(font: TTFont) -> None:
     cmap = font.getBestCmap()
-    keep_codepoints = sorted((set(cmap) - _case_mismatch_codepoints(cmap)) - {0x00AD})
+    # 異体字セレクタを渡さないと fontTools.subset が format 14 と参照グリフを落とす
+    keep_codepoints = sorted(
+        (set(cmap) - EXPLICIT_EXCLUDED_CODEPOINTS) | _uvs_selector_codepoints(font),
+    )
 
     options = subset.Options()
     options.name_IDs = ["*"]
@@ -152,34 +217,6 @@ def _subset_font(font: TTFont) -> None:
     subsetter = subset.Subsetter(options=options)
     subsetter.populate(unicodes=keep_codepoints)
     subsetter.subset(font)
-
-
-def _case_mismatch_codepoints(cmap: dict[int, str]) -> set[int]:
-    codepoints = set(cmap)
-    removable: set[int] = set()
-    for codepoint in codepoints:
-        for mapped in _case_counterparts(codepoint):
-            if mapped not in codepoints:
-                removable.add(codepoint)
-                break
-    return removable
-
-
-def _case_counterparts(codepoint: int) -> set[int]:
-    char = chr(codepoint)
-    candidates = {
-        _single_codepoint(char.upper()),
-        _single_codepoint(char.lower()),
-        _single_codepoint(char.title()),
-        _single_codepoint(char.casefold()),
-    }
-    return {
-        candidate for candidate in candidates if candidate is not None and candidate != codepoint
-    }
-
-
-def _single_codepoint(text: str) -> int | None:
-    return ord(text) if len(text) == 1 else None
 
 
 def _validate_cmap(font: TTFont) -> None:
