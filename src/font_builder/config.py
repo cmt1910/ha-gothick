@@ -52,6 +52,9 @@ class SourceConfig:
     dir: str
     original_upm: int | None = None
     file: str | None = None
+    version: str | None = None
+    sha256: str | None = None
+    archive_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,9 @@ def load_config(config_path: str | Path) -> BuildConfig:
             dir=str(value["dir"]),
             original_upm=int(value["original_upm"]) if "original_upm" in value else None,
             file=str(value["file"]) if "file" in value else None,
+            version=str(value["version"]) if "version" in value else None,
+            sha256=str(value["sha256"]) if "sha256" in value else None,
+            archive_sha256=str(value["archive_sha256"]) if "archive_sha256" in value else None,
         )
         for key, value in sources_raw.items()
     }

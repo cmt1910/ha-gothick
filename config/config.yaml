@@ -34,6 +34,10 @@ sources:
   nerd:
     dir: "sources/nerd"
     file: "SymbolsNerdFont-Regular.ttf"
+    version: "v3.4.0"
+    original_upm: 2048
+    archive_sha256: "7f8c090da3b0eaa7108646bf34cbbb6ed13d5358a72460522108b06c7ecd716a"
+    sha256: "71db104aa66567d0efe0b98758f9dfc1895573a453fe85fb53d1c38544a55106"
 
 weights:
   - name: "Regular"
@@ -48,11 +52,14 @@ nerd_fonts:
     - powerline
     - powerline_extra
     - font_awesome
+    - font_awesome_extension
+    - seti_custom
     - devicons
     - octicons
-    - font_logos
-    - material_design
-    - weather
     - codicons
+    - font_logos
+    - weather
+    - material_design
+    - iec_power_symbols
   exclude_sets:
     - pomicons

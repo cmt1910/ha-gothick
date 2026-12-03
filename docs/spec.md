@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | 欧文 | Hack | Modified SIL OFL 1.1 + Bitstream Vera License | Regular, Bold | 2048 |
 | 日本語 | BIZ UDゴシック (BIZ UDGothic) | SIL OFL 1.1 | Regular, Bold | 2048 |
-| アイコン | Nerd Fonts (Symbols Only) | SIL OFL 1.1 (グリフ) / MIT (patcher) | — | — |
+| アイコン | Nerd Fonts (Symbols Only v3.4.0) | SIL OFL 1.1 (グリフ) / MIT (patcher) | — | 2048 |
 
 **ライセンス互換性:** Hack は Modified SIL OFL 1.1 に加え Bitstream Vera License を含むデュアルライセンスだが、いずれも合成・改変・再配布を許可している。BIZ UDゴシックは SIL OFL 1.1。Nerd Fonts のグリフは SIL OFL 1.1。三者の合成フォントは SIL OFL 1.1 で配布可能。ただし Hack の Reserved Font Name "Hack" は合成フォントに使用できないため、別名を付ける必要がある。
 
@@ -127,9 +127,9 @@ font-builder/
 
 - `font`: `family_name`、`version`、`copyright`、`license`、`license_url`、`vendor_url`
 - `metrics`: `upm=2048`、`half_width=1233`、`full_width=2466`、`ascender=1556`、`descender=-492`、`line_gap=0`、`typo_ascender=1901`、`typo_descender=-483`、`typo_line_gap=0`、`win_ascent=1901`、`win_descent=483`、`x_height=1120`、`cap_height=1493`、`is_fixed_pitch=true`、`bizud_visual_scale=0.94`
-- `sources`: Hack は `sources/hack`、BIZ UDゴシックは `sources/bizud`、Nerd Fonts は `sources/nerd/SymbolsNerdFont-Regular.ttf`
+- `sources`: Hack は `sources/hack`、BIZ UDゴシックは `sources/bizud`、Nerd Fonts は `sources/nerd/SymbolsNerdFont-Regular.ttf`（`v3.4.0`、アーカイブ・TTF の SHA256 ハッシュを固定）
 - `weights`: `Regular` と `Bold` のみを扱う
-- `nerd_fonts.include_sets`: `powerline`、`powerline_extra`、`font_awesome`、`devicons`、`octicons`、`font_logos`、`material_design`、`weather`、`codicons`
+- `nerd_fonts.include_sets`: `powerline`、`powerline_extra`、`font_awesome`、`font_awesome_extension`、`seti_custom`、`devicons`、`octicons`、`codicons`、`font_logos`、`weather`、`material_design`、`iec_power_symbols`
 - `nerd_fonts.exclude_sets`: `pomicons`
 
 ### 2.2 半角:全角幅比
@@ -359,9 +359,11 @@ Hack をベースとし、BIZ UDゴシックのグリフを追加統合する。
 | U+0020 ~ U+007E | Hack | ASCII は Hack のデザインを維持 |
 | U+00A5 (¥) | BIZ UDゴシック | 日本語環境での慣例 |
 | U+203E (‾) | BIZ UDゴシック | 日本語環境での慣例 |
-| U+2500 ~ U+257F (罫線) | Hack | プログラミング用途で半角幅が自然 |
+| U+2500 ~ U+259F (罫線・ブロック要素) | Hack | プログラミング用途で半角幅・セル端接続を維持（全160字を再変形せず保持） |
+| U+2665 (♥) | BIZ UDゴシック | 非 PUA 衝突時は既存全角グリフを保持（`oct-heart` で上書きしない） |
+| U+276C ~ U+2771 (括弧装飾) | Hack | 非 PUA 衝突時は既存 Hack グリフを保持 |
 | U+FF01 ~ U+FF5E (全角英数) | BIZ UDゴシック | 全角幅を維持 |
-| U+E0A0 ~ U+E0D4 (Powerline) | Nerd Fonts (フェーズ 5 で明示置換) | 統一的な Nerd Fonts アイコンを使用 |
+| U+E0A0 ~ U+E0A2, U+E0B0 ~ U+E0B3 (Powerline) | Nerd Fonts (フェーズ 5 で明示置換) | 統一的な Nerd Fonts アイコンを使用 |
 
 ##### 4.3 スペース文字の幅設定
 
@@ -400,32 +402,37 @@ U+2003 (Em Space)     → full_width  (2466)
 
 ##### 5.1 パッチ方式
 
-本プロジェクトでは `SymbolsNerdFont-Regular.ttf` を直接読み込み、`patch_nerd.py` で必要なグリフだけを選択的にマージする。これにより、Powerline 範囲のみを Nerd Fonts 由来に明示置換し、それ以外の既存グリフは保持できる。
+本プロジェクトでは Nerd Fonts `v3.4.0` の `SymbolsNerdFont-Regular.ttf`（アーカイブ SHA256: `7f8c090da3b0eaa7108646bf34cbbb6ed13d5358a72460522108b06c7ecd716a`、TTF SHA256: `71db104aa66567d0efe0b98758f9dfc1895573a453fe85fb53d1c38544a55106`、UPM: `2048`）を直接読み込み、`patch_nerd.py` で必要なセットだけを選択的にマージする。これにより、Powerline 置換対象のみを Nerd Fonts 由来に明示置換し、非 PUA 衝突（`U+2665`、`U+276C ~ U+2771`）を含むそれ以外の既存グリフは保持できる。
+
+実行時には入力 TTF の SHA256 と UPM（`2048`）、採用セットごとの期待収録数、グリフ名の一意性（既存名と衝突する `U+F08D0` `heart` 等は `nf_uXXXX` へリネーム）を検証し、衝突処理の結果（置換・保持）をログ出力する。
 
 Nerd Fonts 公式 `font-patcher` は参考実装として扱う。`--careful` を付けると Powerline を置換できず、外すと意図しない上書き範囲が広がるため、本仕様の標準フローには採用しない。
 
-##### 5.2 対象グリフセットと Unicode 範囲
+##### 5.2 対象グリフセットと Unicode 範囲（Nerd Fonts v3.4.0 準拠）
 
 ```
-Powerline:           U+E0A0 ~ U+E0A3, U+E0B0 ~ U+E0D4
-Powerline Extra:     U+E0A0 ~ U+E0A3, U+E0B0 ~ U+E0D4 (拡張分)
-Font Awesome:        U+E200 ~ U+E2FF (Nerd Fonts PUA 内配置)
-Devicons:            U+E700 ~ U+E7FF
-Octicons:            U+F400 ~ U+F4FF
-Font Logos:          U+F300 ~ U+F3FF
-Material Design:     U+F0001 ~ U+F1AF0 (Supplementary PUA)
-Weather:             U+E300 ~ U+E3FF
-Codicons:            U+EA60 ~ U+EC00
+Powerline:              U+E0A0 ~ U+E0A2, U+E0B0 ~ U+E0B3 (7字)
+Powerline Extra:        U+2630, U+276C ~ U+2771, U+E0A3, U+E0B4 ~ U+E0D7 (40字)
+Font Awesome:           U+ED00 ~ U+EFCE (補助領域 U+EE00 ~ U+EE0B 含む), U+F000 ~ U+F2FF (1,487字)
+Font Awesome Extension: U+E200 ~ U+E2A9 (170字)
+Seti / Custom:          U+E5FA ~ U+E6B8 (191字)
+Devicons:               U+E700 ~ U+E8EF (496字)
+Octicons:               U+2665, U+26A1, U+F400 ~ U+F533 (310字)
+Codicons:               U+EA60 ~ U+EC1E (439字)
+Font Logos:             U+F300 ~ U+F381 (130字)
+Weather:                U+E300 ~ U+E3E3 (228字)
+Material Design:        U+F0001 ~ U+F1AF0 (6,896字)
+IEC Power Symbols:      U+23FB ~ U+23FE, U+2B58 (5字)
 ```
 
-注意: Pomicons (U+E000 ~ U+E00A) は商用ライセンスのため除外する。
+注意: Pomicons (`U+E000 ~ U+E00A`, 11字) は商用ライセンスのため除外する。非 PUA 衝突（`U+2665` BIZ UDゴシック、`U+276C ~ U+2771` Hack）は既存グリフを保持する。
 
-##### 5.3 Nerd Fonts グリフの幅調整
+##### 5.3 Nerd Fonts グリフの幅・配置調整
 
-等幅フォントとして、Nerd Fonts グリフはすべて `half_width` (1233) に収める:
+等幅フォントとして、パッチした全 Nerd Fonts グリフの advance width は `half_width` (1233) に統一し、グリフ種別ごとに配置方針を分離する:
 
-- ダブルワイズグリフ → `half_width` にスケーリング（`patch_nerd.py` 内で明示処理）
-- グリフが半角幅に収まるよう中央揃え
+- **Powerline ディバイダ（`U+E0B0 ~ U+E0D7`）**: 輪郭中央揃えを行わず、水平方向は `x=0` 基準で `sx = 1233 / width` スケールして元の左右接続端・食い込みを保つ。垂直方向は素材の垂直セル `[-410, 1638]` を HA-Gothick の垂直セル `[-483, 1901]` へ線形写像する。
+- **通常アイコンおよび Powerline インライン記号（`U+E0A0 ~ U+E0A3` 等）**: アスペクト比を保つ等方スケール（基本倍率 `0.70`、幅 `1233 * 0.96`・高さ `2384 * 0.85` の上限枠内に収まる最小倍率）で拡縮し、水平はセル中央、垂直は元垂直セル中心から HA-Gothick 垂直セル中心へ写像して `[-483, 1901]` 内に収める。
 
 #### 出力
 
@@ -433,11 +440,12 @@ Codicons:            U+EA60 ~ U+EC00
 
 #### 検証項目
 
-- Powerline 記号（U+E0A0〜U+E0D4）が存在すること
-- 全 Nerd Fonts グリフの advance width が `half_width` であること
-- Powerline 範囲（U+E0A0〜U+E0D4）のみ Nerd Fonts 由来に置換されていること
-- Powerline 範囲以外の既存 Hack / BIZ UDゴシック グリフが上書きされていないこと
-- Pomicons が含まれていないこと
+- 採用セット全 12 セット（10,399字）の必須コードポイントが欠落なく収録されていること
+- 全 Nerd Fonts グリフの advance width が `half_width` (1233) かつグリフ名が一意であること
+- 通常アイコンが `[-483, 1901]` およびセル幅を異常超過しないこと
+- Powerline ディバイダ（`U+E0B0 ~ U+E0D7`）が垂直セル `[-483, 1901]` と左右接続端を満たすこと
+- Powerline 置換対象（`U+E0A0 ~ U+E0A2`, `U+E0B0 ~ U+E0B3`）のみ Nerd Fonts 由来に置換され、非 PUA 衝突（`U+2665`, `U+276C ~ U+2771`）および罫線・ブロック要素（`U+2500 ~ U+259F`）が上書きされていないこと
+- Pomicons（`U+E000 ~ U+E00A`）が含まれていないこと
 
 ---
 
@@ -605,8 +613,12 @@ fontTools ベースの後処理 `src/font_builder/strip_japanese_hinting.py` を
 | `hhea.ascent` | `1901` |
 | `hhea.descent` | `-483` |
 | `hhea.lineGap` | `0` |
-| Powerline グリフ (U+E0A0) の存在 | `True` |
-| Pomicons (U+E000) の不在 | `True` |
+| Powerline / Nerd Fonts 採用セット全件収録 | `True` (素材 SHA256・セット件数・代表文字を検証) |
+| グリフ名の一意性 | `True` |
+| 通常 Nerd アイコンの縦横境界 | `[-483, 1901]` / `[0, 1233]` 内 |
+| Powerline ディバイダのセル端到達 | 垂直 `[-483, 1901]`・左右接続端一致 |
+| 罫線・ブロック要素 (`U+2500 ~ U+259F`) | 全160字幅 `1233`・セル端接続・Hack 由来保持 |
+| Pomicons (`U+E000 ~ U+E00A`) の不在 | `True` |
 | Soft Hyphen (U+00AD) の不在 | `True` |
 | GDEF ligature caret | `True` |
 

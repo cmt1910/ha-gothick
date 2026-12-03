@@ -66,19 +66,43 @@ download_bizud_fonts() {
         "${PROJECT_ROOT}/sources/bizud/BIZUDGothic-Bold.ttf"
 }
 
-download_nerd_font() {
-    local nerd_archive="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/NerdFontsSymbolsOnly.tar.xz"
-    local nerd_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nerd-fonts"
+NERD_FONTS_VERSION="v3.4.0"
+NERD_ARCHIVE_SHA256="7f8c090da3b0eaa7108646bf34cbbb6ed13d5358a72460522108b06c7ecd716a"
+NERD_TTF_SHA256="71db104aa66567d0efe0b98758f9dfc1895573a453fe85fb53d1c38544a55106"
 
-    log "Nerd Fonts Symbols Only を取得"
+verify_sha256() {
+    local file="$1"
+    local expected="$2"
+    local actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "${file}" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "${file}" | awk '{print $1}')"
+    else
+        err "sha256sum または shasum が見つかりません"
+        exit 1
+    fi
+    if [[ "${actual}" != "${expected}" ]]; then
+        err "SHA256 不一致 (${file}): actual=${actual} expected=${expected}"
+        exit 1
+    fi
+}
+
+download_nerd_font() {
+    local nerd_archive="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/NerdFontsSymbolsOnly-${NERD_FONTS_VERSION}.tar.xz"
+    local nerd_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nerd-fonts"
+    local target_ttf="${PROJECT_ROOT}/sources/nerd/SymbolsNerdFont-Regular.ttf"
+
+    log "Nerd Fonts Symbols Only ${NERD_FONTS_VERSION} を取得"
     curl -fL \
-        https://github.com/ryanoasis/nerd-fonts/releases/latest/download/NerdFontsSymbolsOnly.tar.xz \
+        "https://github.com/ryanoasis/nerd-fonts/releases/download/${NERD_FONTS_VERSION}/NerdFontsSymbolsOnly.tar.xz" \
         -o "${nerd_archive}"
+    verify_sha256 "${nerd_archive}" "${NERD_ARCHIVE_SHA256}"
     rm -rf "${nerd_dir}"
     mkdir -p "${nerd_dir}"
     tar -xJf "${nerd_archive}" -C "${nerd_dir}"
-    cp "${nerd_dir}/SymbolsNerdFont-Regular.ttf" \
-        "${PROJECT_ROOT}/sources/nerd/SymbolsNerdFont-Regular.ttf"
+    cp "${nerd_dir}/SymbolsNerdFont-Regular.ttf" "${target_ttf}"
+    verify_sha256 "${target_ttf}" "${NERD_TTF_SHA256}"
 }
 
 main() {
