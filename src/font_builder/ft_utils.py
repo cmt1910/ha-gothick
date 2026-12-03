@@ -26,3 +26,26 @@ def collect_ligature_components(font: TTFont) -> dict[str, tuple[str, ...]]:
                     components = (first_component, *ligature.Component)
                     ligatures.setdefault(ligature.LigGlyph, components)
     return ligatures
+
+
+def compute_ligature_caret_positions(
+    font: TTFont,
+    ligature_glyph: str,
+    components: tuple[str, ...],
+) -> list[int]:
+    count = len(components)
+    if count <= 1:
+        return []
+    hmtx = font["hmtx"].metrics
+    lig_width = hmtx[ligature_glyph][0] if ligature_glyph in hmtx else 0
+    comp_widths = [hmtx[name][0] if name in hmtx else 0 for name in components]
+    total_width = sum(comp_widths)
+
+    if total_width > 0:
+        positions: list[int] = []
+        cumulative = 0
+        for comp_width in comp_widths[:-1]:
+            cumulative += comp_width
+            positions.append(round(lig_width * cumulative / total_width))
+        return positions
+    return [round(lig_width * index / count) for index in range(1, count)]

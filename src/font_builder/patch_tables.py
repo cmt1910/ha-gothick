@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import unicodedata
 from pathlib import Path
 
 from fontTools import subset
@@ -10,7 +11,11 @@ from fontTools.ttLib.tables import otTables
 
 from font_builder.common import stage_path
 from font_builder.config import BuildConfig, load_config
-from font_builder.ft_utils import collect_ligature_components, compute_x_avg_char_width
+from font_builder.ft_utils import (
+    collect_ligature_components,
+    compute_ligature_caret_positions,
+    compute_x_avg_char_width,
+)
 
 _FS_SELECTION_BOLD = 1 << 5
 _FS_SELECTION_REGULAR = 1 << 6
@@ -102,7 +107,8 @@ def patch_tables(font: TTFont, config: BuildConfig, weight: str) -> None:
     post.formatType = 2.0
     post.extraNames = []
     post.mapping = {}
-    _ensure_ligature_carets(font, metrics.half_width)
+    _ensure_gdef_mark_classes(font)
+    _ensure_ligature_carets(font)
     os2.xAvgCharWidth = compute_x_avg_char_width(font)
 
 
@@ -191,7 +197,23 @@ def _validate_cmap(font: TTFont) -> None:
         raise ValueError("Supplementary Unicode mappings are missing from cmap")
 
 
-def _ensure_ligature_carets(font: TTFont, half_width: int) -> None:
+def _ensure_gdef_mark_classes(font: TTFont) -> None:
+    cmap = font.getBestCmap() or {}
+    mark_glyphs = {
+        glyph_name
+        for codepoint, glyph_name in cmap.items()
+        if unicodedata.category(chr(codepoint)) in ("Mn", "Me")
+    }
+    if not mark_glyphs:
+        return
+
+    gdef = _ensure_gdef_table(font)
+    class_defs = _ensure_glyph_class_def(gdef)
+    for glyph_name in mark_glyphs:
+        class_defs[glyph_name] = 3
+
+
+def _ensure_ligature_carets(font: TTFont) -> None:
     ligatures = collect_ligature_components(font)
     if not ligatures:
         return
@@ -200,7 +222,8 @@ def _ensure_ligature_carets(font: TTFont, half_width: int) -> None:
     class_defs = _ensure_glyph_class_def(gdef)
 
     coverage = otTables.Coverage()
-    coverage.glyphs = sorted(ligatures)
+    # 名前順だと HarfBuzz で未ソート警告が出る
+    coverage.glyphs = sorted(ligatures, key=font.getGlyphID)
 
     lig_glyphs: list[otTables.LigGlyph] = []
     for glyph_name in coverage.glyphs:
@@ -209,10 +232,10 @@ def _ensure_ligature_carets(font: TTFont, half_width: int) -> None:
 
         lig_glyph = otTables.LigGlyph()
         caret_values: list[otTables.CaretValue] = []
-        for index in range(1, len(components)):
+        for coordinate in compute_ligature_caret_positions(font, glyph_name, components):
             caret = otTables.CaretValue()
             caret.Format = 1
-            caret.Coordinate = half_width * index
+            caret.Coordinate = coordinate
             caret_values.append(caret)
 
         lig_glyph.CaretValue = caret_values

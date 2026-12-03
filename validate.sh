@@ -28,12 +28,10 @@ fi
 
 EXIT_CODE=0
 
-for ttf in "${fonts[@]}"; do
-    log "検証中: $(basename "${ttf}")"
-    if ! uv run python -m font_builder.validate "${ttf}"; then
-        EXIT_CODE=1
-    fi
-done
+log "検証中: ${fonts[*]}"
+if ! uv run python -m font_builder.validate "${fonts[@]}"; then
+    EXIT_CODE=1
+fi
 
 log "fontbakery check-universal を実行"
 if ! uv run fontbakery check-universal "${fonts[@]}" -l WARN -x file_size; then

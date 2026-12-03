@@ -1,39 +1,123 @@
 from __future__ import annotations
 
 import argparse
+import json
+import shutil
+import subprocess
+import unicodedata
 from pathlib import Path
 
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
 from font_builder.config import BuildConfig, load_config
-from font_builder.ft_utils import collect_ligature_components, compute_x_avg_char_width
+from font_builder.ft_utils import (
+    collect_ligature_components,
+    compute_ligature_caret_positions,
+    compute_x_avg_char_width,
+)
+
+LEFT_ALIGNED_PUNCTUATION = (
+    0x3001,  # ideographic comma
+    0x3002,  # ideographic full stop
+    0x300D,  # right corner bracket
+    0x300F,  # right white corner bracket
+    0xFF09,  # fullwidth right parenthesis
+    0xFF61,  # halfwidth ideographic full stop
+    0xFF63,  # halfwidth right corner bracket
+    0xFF64,  # halfwidth ideographic comma
+    0x309B,  # voiced sound mark
+    0x309C,  # semi-voiced sound mark
+    0xFF9E,  # halfwidth voiced sound mark
+    0xFF9F,  # halfwidth semi-voiced sound mark
+)
+RIGHT_ALIGNED_PUNCTUATION = (
+    0x300C,  # left corner bracket
+    0x300E,  # left white corner bracket
+    0xFF08,  # fullwidth left parenthesis
+    0xFF62,  # halfwidth left corner bracket
+)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate HA-Gothick artifacts.")
-    parser.add_argument("font", help="Font file to validate")
+    parser.add_argument("fonts", nargs="+", help="Font file(s) to validate")
     parser.add_argument("--config", default="config/config.yaml", help="Path to config.yaml")
     args = parser.parse_args()
 
     config = load_config(args.config)
-    font = TTFont(args.font)
-    errors = validate_font(font, config)
-    if errors:
-        for error in errors:
-            print(f"[FAIL] {error}")
+    loaded: list[tuple[Path, TTFont]] = []
+    failed = False
+
+    for font_arg in args.fonts:
+        font_path = Path(font_arg)
+        font = TTFont(str(font_path))
+        loaded.append((font_path, font))
+        errors = validate_font(font, config, font_path=font_path)
+        if errors:
+            failed = True
+            for error in errors:
+                print(f"[FAIL] {font_path.name}: {error}")
+        else:
+            print(f"[OK] {font_path.name}")
+
+    if len(loaded) >= 2:
+        cross_errors = validate_weight_consistency(loaded)
+        if cross_errors:
+            failed = True
+            for error in cross_errors:
+                print(f"[FAIL] cross-weight: {error}")
+        else:
+            names = ", ".join(path.name for path, _ in loaded)
+            print(f"[OK] cross-weight width consistency ({names})")
+
+    if failed:
         raise SystemExit(1)
-    print(f"[OK] {Path(args.font).name}")
 
 
-def validate_font(font: TTFont, config: BuildConfig) -> list[str]:
+def validate_font(
+    font: TTFont,
+    config: BuildConfig,
+    *,
+    font_path: Path | None = None,
+) -> list[str]:
     metrics = config.metrics
     cmap = font.getBestCmap()
     errors = _check_metrics(font, metrics)
     errors.extend(_check_required_mappings(font, cmap))
     errors.extend(_check_typo_ascender(font))
-    errors.extend(_check_ligature_carets(font, metrics.half_width))
-    errors.extend(_check_sample_width_sets(font, cmap, metrics))
+    errors.extend(_check_ligature_carets(font))
+    errors.extend(_check_required_width_sets(font, cmap, metrics))
+    errors.extend(_check_all_glyph_widths(font, metrics))
+    errors.extend(_check_combining_marks(font, cmap, metrics))
+    errors.extend(_check_punctuation_balance(font, cmap))
+    if font_path is not None:
+        errors.extend(_check_shaping(font_path, metrics))
+    return errors
+
+
+def validate_weight_consistency(fonts: list[tuple[Path, TTFont]]) -> list[str]:
+    errors: list[str] = []
+    base_path, base_font = fonts[0]
+    base_cmap = base_font.getBestCmap()
+    base_hmtx = base_font["hmtx"].metrics
+
+    for other_path, other_font in fonts[1:]:
+        other_cmap = other_font.getBestCmap()
+        other_hmtx = other_font["hmtx"].metrics
+        common_cps = sorted(set(base_cmap) & set(other_cmap))
+        mismatches: list[str] = []
+        for cp in common_cps:
+            base_w = base_hmtx[base_cmap[cp]][0]
+            other_w = other_hmtx[other_cmap[cp]][0]
+            if base_w != other_w:
+                mismatches.append(f"U+{cp:04X} ({base_w} != {other_w})")
+        if mismatches:
+            sample = ", ".join(mismatches[:10])
+            errors.append(
+                f"{base_path.name} vs {other_path.name}: "
+                f"{len(mismatches)} common codepoints have mismatched widths ({sample})",
+            )
     return errors
 
 
@@ -77,6 +161,8 @@ def _check_required_mappings(font: TTFont, cmap: dict[int, str]) -> list[str]:
         (0xE0A0, True, "Powerline glyph U+E0A0 is missing"),
         (0xE000, False, "Pomicons glyph U+E000 must not be present"),
         (0x00AD, False, "Soft Hyphen U+00AD must not be present"),
+        (0x3099, True, "Combining voiced sound mark U+3099 is missing"),
+        (0x309A, True, "Combining semi-voiced sound mark U+309A is missing"),
     )
     for codepoint, should_exist, message in presence_checks:
         exists = codepoint in cmap
@@ -91,33 +177,53 @@ def _check_required_mappings(font: TTFont, cmap: dict[int, str]) -> list[str]:
     return errors
 
 
-def _check_sample_width_sets(font: TTFont, cmap: dict[int, str], metrics) -> list[str]:
+def _check_required_width_sets(font: TTFont, cmap: dict[int, str], metrics) -> list[str]:
     errors: list[str] = []
-    width_sets = (
+    # 必須文字セットは欠落を許容しない
+    strict_sets = (
         ("ASCII", range(0x20, 0x7F), metrics.half_width),
+        ("Halfwidth Katakana/Punct", range(0xFF61, 0xFFA0), metrics.half_width),
+        ("Preferred BIZUD Halfwidth", (0x00A5, 0x203E), metrics.half_width),
+        ("Katakana Extensions", range(0x31F0, 0x3200), metrics.full_width),
+        (
+            "Fullwidth Punctuation",
+            (0x3001, 0x3002, 0x300C, 0x300D, 0x300E, 0x300F),
+            metrics.full_width,
+        ),
+    )
+    hmtx = font["hmtx"].metrics
+    for label, codepoints, expected_width in strict_sets:
+        spec = (label, codepoints, expected_width)
+        errors.extend(_check_widths(hmtx, cmap, spec, require_all=True))
+
+    sample_sets = (
         ("Hiragana", range(0x3041, 0x3097), metrics.full_width),
         ("Katakana", range(0x30A1, 0x30FB), metrics.full_width),
         ("CJK sample", range(0x4E00, 0x4E50), metrics.full_width),
+        ("CJK Ext A/B sample", (0x3400, 0x2000B, 0x29FCE, 0x29FD7), metrics.full_width),
         ("Powerline", range(0xE0A0, 0xE0D5), metrics.half_width),
     )
-    for label, codepoints, expected_width in width_sets:
-        errors.extend(_check_widths(font, cmap, codepoints, expected_width, label))
+    for label, codepoints, expected_width in sample_sets:
+        spec = (label, codepoints, expected_width)
+        errors.extend(_check_widths(hmtx, cmap, spec, require_all=False))
     return errors
 
 
 def _check_widths(
-    font: TTFont,
+    hmtx: dict[str, tuple[int, int]],
     cmap: dict[int, str],
-    codepoints: range,
-    expected_width: int,
-    label: str,
+    spec: tuple[str, object, int],
+    *,
+    require_all: bool,
 ) -> list[str]:
+    label, codepoints, expected_width = spec
     errors: list[str] = []
-    hmtx = font["hmtx"].metrics
     present = 0
     for codepoint in codepoints:
         glyph_name = cmap.get(codepoint)
         if glyph_name is None:
+            if require_all:
+                errors.append(f"{label} glyph missing: U+{codepoint:04X}")
             continue
         present += 1
         width, _ = hmtx[glyph_name]
@@ -127,6 +233,144 @@ def _check_widths(
             )
     if present == 0:
         errors.append(f"{label} glyphs are missing")
+    return errors
+
+
+def _check_all_glyph_widths(font: TTFont, metrics) -> list[str]:
+    allowed = {0, metrics.half_width, metrics.full_width}
+    hmtx = font["hmtx"].metrics
+    unexpected = [
+        f"{glyph_name}={width}"
+        for glyph_name in font.getGlyphOrder()
+        if (width := hmtx[glyph_name][0]) not in allowed
+    ]
+    if not unexpected:
+        return []
+    sample = ", ".join(unexpected[:10])
+    return [
+        f"Unexpected glyph widths outside {sorted(allowed)}: "
+        f"{len(unexpected)} glyphs ({sample})",
+    ]
+
+
+def _check_combining_marks(font: TTFont, cmap: dict[int, str], metrics) -> list[str]:
+    errors: list[str] = []
+    hmtx = font["hmtx"].metrics
+    gdef_classes = _gdef_class_defs(font)
+
+    for cp, glyph_name in sorted(cmap.items()):
+        if unicodedata.category(chr(cp)) not in ("Mn", "Me"):
+            continue
+        width = hmtx[glyph_name][0]
+        if width != 0:
+            errors.append(f"Combining mark U+{cp:04X} ({glyph_name}) width must be 0, got {width}")
+        if gdef_classes.get(glyph_name) != 3:
+            errors.append(
+                f"Combining mark U+{cp:04X} ({glyph_name}) GDEF GlyphClassDef must be 3, "
+                f"got {gdef_classes.get(glyph_name)}",
+            )
+
+    glyph_set = font.getGlyphSet()
+    for cp in (0x3099, 0x309A):
+        glyph_name = cmap.get(cp)
+        if glyph_name is None:
+            continue
+        pen = BoundsPen(glyph_set)
+        glyph_set[glyph_name].draw(pen)
+        if pen.bounds is None:
+            errors.append(f"Combining kana mark U+{cp:04X} has empty bounds")
+            continue
+        x_min, _, x_max, _ = pen.bounds
+        if not (-metrics.full_width < x_min < x_max < 0):
+            errors.append(
+                f"Combining kana mark U+{cp:04X} must sit over previous full-width cell: "
+                f"x=[{x_min:.1f}, {x_max:.1f}]",
+            )
+    return errors
+
+
+def _gdef_class_defs(font: TTFont) -> dict[str, int]:
+    if "GDEF" not in font:
+        return {}
+    gcd = getattr(font["GDEF"].table, "GlyphClassDef", None)
+    if gcd is None or gcd.classDefs is None:
+        return {}
+    return gcd.classDefs
+
+
+def _check_punctuation_balance(font: TTFont, cmap: dict[int, str]) -> list[str]:
+    errors: list[str] = []
+    hmtx = font["hmtx"].metrics
+    glyph_set = font.getGlyphSet()
+
+    for cp in LEFT_ALIGNED_PUNCTUATION:
+        errors.extend(_check_horizontal_side(cp, cmap, hmtx, glyph_set, expect_left=True))
+    for cp in RIGHT_ALIGNED_PUNCTUATION:
+        errors.extend(_check_horizontal_side(cp, cmap, hmtx, glyph_set, expect_left=False))
+    return errors
+
+
+def _check_horizontal_side(
+    codepoint: int,
+    cmap: dict[int, str],
+    hmtx: dict[str, tuple[int, int]],
+    glyph_set,
+    *,
+    expect_left: bool,
+) -> list[str]:
+    glyph_name = cmap.get(codepoint)
+    if glyph_name is None:
+        return [f"Punctuation glyph missing: U+{codepoint:04X}"]
+    width = hmtx[glyph_name][0]
+    pen = BoundsPen(glyph_set)
+    glyph_set[glyph_name].draw(pen)
+    if pen.bounds is None or width <= 0:
+        return [f"Punctuation glyph U+{codepoint:04X} has invalid bounds or width"]
+    x_min, _, x_max, _ = pen.bounds
+    center_ratio = ((x_min + x_max) / 2.0) / width
+    if expect_left and center_ratio >= 0.48:
+        return [
+            f"Left-aligned glyph U+{codepoint:04X} lost asymmetry: center_ratio={center_ratio:.3f}",
+        ]
+    if not expect_left and center_ratio <= 0.52:
+        return [
+            f"Right-aligned glyph U+{codepoint:04X} lost asymmetry: "
+            f"center_ratio={center_ratio:.3f}",
+        ]
+    return []
+
+
+def _check_shaping(font_path: Path, metrics) -> list[str]:
+    hb_shape = shutil.which("hb-shape")
+    if hb_shape is None:
+        return []
+
+    errors: list[str] = []
+    cases = (
+        ("が", metrics.full_width, 1),
+        ("か\u3099", metrics.full_width, 1),
+        ("ぱ", metrics.full_width, 1),
+        ("は\u309A", metrics.full_width, 1),
+        ("か\u309A", metrics.full_width, 1),
+        ("あ\u3099", metrics.full_width, 2),
+    )
+    for text, expected_advance, expected_len in cases:
+        completed = subprocess.run(
+            [hb_shape, "--output-format=json", str(font_path), text],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if completed.returncode != 0:
+            errors.append(f"hb-shape failed for {text!r}: {completed.stderr.strip()}")
+            continue
+        glyphs = json.loads(completed.stdout)
+        total_advance = sum(int(item["ax"]) for item in glyphs)
+        if len(glyphs) != expected_len or total_advance != expected_advance:
+            errors.append(
+                f"Shaping mismatch for {text!r}: count={len(glyphs)} (expected {expected_len}), "
+                f"advance={total_advance} (expected {expected_advance}), raw={glyphs}",
+            )
     return errors
 
 
@@ -146,10 +390,8 @@ def _check_typo_ascender(font: TTFont) -> list[str]:
     return []
 
 
-def _check_ligature_carets(font: TTFont, half_width: int) -> list[str]:
-    ligatures = {
-        name: len(comps) for name, comps in collect_ligature_components(font).items()
-    }
+def _check_ligature_carets(font: TTFont) -> list[str]:
+    ligatures = collect_ligature_components(font)
     if not ligatures:
         return []
     if "GDEF" not in font or getattr(font["GDEF"].table, "LigCaretList", None) is None:
@@ -158,16 +400,16 @@ def _check_ligature_carets(font: TTFont, half_width: int) -> list[str]:
     lig_caret_list = font["GDEF"].table.LigCaretList
     coverage = getattr(getattr(lig_caret_list, "Coverage", None), "glyphs", []) or []
     errors: list[str] = []
-    for glyph_name, component_count in ligatures.items():
+    for glyph_name, components in ligatures.items():
         if glyph_name not in coverage:
             errors.append(f"Ligature caret missing for {glyph_name}")
             continue
         coverage_index = coverage.index(glyph_name)
         lig_glyph = lig_caret_list.LigGlyph[coverage_index]
-        if lig_glyph.CaretCount != component_count - 1:
+        expected_positions = compute_ligature_caret_positions(font, glyph_name, components)
+        if lig_glyph.CaretCount != len(expected_positions):
             errors.append(f"Ligature caret count mismatch for {glyph_name}")
             continue
-        expected_positions = [half_width * index for index in range(1, component_count)]
         actual_positions = [caret.Coordinate for caret in lig_glyph.CaretValue]
         if actual_positions != expected_positions:
             errors.append(

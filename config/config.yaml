@@ -30,7 +30,7 @@ sources:
     original_upm: 2048
   bizud:
     dir: "sources/bizud"
-    original_upm: 1000
+    original_upm: 2048
   nerd:
     dir: "sources/nerd"
     file: "SymbolsNerdFont-Regular.ttf"

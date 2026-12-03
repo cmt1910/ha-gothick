@@ -16,7 +16,7 @@
 | 役割 | フォント名 | ライセンス | 使用ウェイト | UPM |
 |---|---|---|---|---|
 | 欧文 | Hack | Modified SIL OFL 1.1 + Bitstream Vera License | Regular, Bold | 2048 |
-| 日本語 | BIZ UDゴシック (BIZ UDGothic) | SIL OFL 1.1 | Regular, Bold | 1000 |
+| 日本語 | BIZ UDゴシック (BIZ UDGothic) | SIL OFL 1.1 | Regular, Bold | 2048 |
 | アイコン | Nerd Fonts (Symbols Only) | SIL OFL 1.1 (グリフ) / MIT (patcher) | — | — |
 
 **ライセンス互換性:** Hack は Modified SIL OFL 1.1 に加え Bitstream Vera License を含むデュアルライセンスだが、いずれも合成・改変・再配布を許可している。BIZ UDゴシックは SIL OFL 1.1。Nerd Fonts のグリフは SIL OFL 1.1。三者の合成フォントは SIL OFL 1.1 で配布可能。ただし Hack の Reserved Font Name "Hack" は合成フォントに使用できないため、別名を付ける必要がある。
@@ -246,16 +246,14 @@ Hack はプログラミング用途に最適化された以下の特徴を持つ
 
 #### 入力
 
-- BIZ UDゴシック ソースフォント（UPM: 1000）
+- BIZ UDゴシック ソースフォント（Google Fonts 版 TTF の実 UPM は 2048。UPM が異なる入力は `font.em = target_upm` で正規化）
 - `config.yaml` のメトリクス定義
 
 #### 処理
 
 ##### 3.1 UPM の統一
 
-BIZ UDゴシックの UPM (1000) を Hack に合わせて 2048 にスケーリングする。
-
-スケーリング係数: 2048 / 1000 = 2.048
+入力フォントの UPM が `metrics.upm` (2048) と異なる場合のみ `font.em = target_upm` で正規化する（手動 `transform` と併用しない）。現行の Google Fonts 版 BIZ UDゴシック TTF は UPM 2048 のため変換不要。
 
 ##### 3.2 全角グリフのスケーリング
 
