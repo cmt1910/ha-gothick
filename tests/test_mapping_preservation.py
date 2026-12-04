@@ -9,11 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import newTable
 from fontTools.ttLib.tables.ttProgram import Program
 
 from font_builder.adjust_bizud import classify_codepoint
+from font_builder.config import load_config
 from font_builder.patch_tables import _subset_font, restore_uvs_from_sfd
-from font_builder.strip_japanese_hinting import strip_japanese_hinting
+from font_builder.validate import _check_hinting
 
 if TYPE_CHECKING:
     from fontTools.ttLib import TTFont
@@ -123,18 +125,55 @@ def _test_classify_preserves_bizud_only_latin() -> None:
     )
 
 
-def _test_strip_hinting_covers_uvs_variant() -> None:
+def _add_minimal_hinting(font: TTFont) -> None:
+    for tag in ("fpgm", "prep"):
+        table = newTable(tag)
+        table.program = Program()
+        table.program.fromBytecode(b"\x00")
+        font[tag] = table
+    cvt = newTable("cvt ")
+    cvt.values = [100]
+    font["cvt "] = cvt
+    font["maxp"].maxFunctionDefs = 1
+    font["maxp"].maxSizeOfInstructions = 3
+    font["glyf"]["A"].program = Program()
+    font["glyf"]["A"].program.fromBytecode(b"\x00\x01\x02")
+
+
+def _test_check_hinting_detects_violations() -> None:
+    config = load_config(Path(__file__).resolve().parents[1] / "config/config.yaml")
+
     font = _build_minimal_ttf()
+    _add_minimal_hinting(font)
+    errors = _check_hinting(font, font.getBestCmap(), config)
+    _check(f"Valid minimal hinted font should pass, got: {errors}", ok=not errors)
+
+    # UVS variant with hinting must fail
     with tempfile.TemporaryDirectory() as tmpdir:
         sfd_path = Path(tmpdir) / "bizud.sfd"
         sfd_path.write_text("StartChar: uni5026.aalt\nAltUni2: 005026.0e0100.0\nEndChar\n")
         restore_uvs_from_sfd(font, sfd_path)
     font["glyf"]["uni5026.aalt"].program = Program()
-    font["glyf"]["uni5026.aalt"].program.fromBytecode(b"\x00\x01\x02")
-    strip_japanese_hinting(font)
+    font["glyf"]["uni5026.aalt"].program.fromBytecode(b"\x00")
+    errors = _check_hinting(font, font.getBestCmap(), config)
     _check(
-        "UVS variant glyph hinting must be stripped",
-        ok=font["glyf"]["uni5026.aalt"].program.getBytecode() == b"",
+        f"UVS variant with hinting must fail, got: {errors}",
+        ok=any("UVS variant" in err for err in errors),
+    )
+
+    # Missing fpgm and undersized maxSizeOfInstructions must fail
+    font2 = _build_minimal_ttf()
+    _add_minimal_hinting(font2)
+    del font2["fpgm"]
+    font2["maxp"].maxSizeOfInstructions = 1
+    errors2 = _check_hinting(font2, font2.getBestCmap(), config)
+    _check(
+        f"Missing fpgm must fail, got: {errors2}",
+        ok=any("fpgm" in err for err in errors2),
+    )
+    _check(
+        f"Undersized maxSizeOfInstructions must fail, got: {errors2}",
+        ok=any("maxSizeOfInstructions" in err for err in errors2),
     )
 
 
@@ -142,7 +181,7 @@ def main() -> int:
     _test_uvs_restore_and_subset()
     _test_no_uvs_source_does_not_create_format14()
     _test_classify_preserves_bizud_only_latin()
-    _test_strip_hinting_covers_uvs_variant()
+    _test_check_hinting_detects_violations()
     print("[OK] mapping preservation tests passed")
     return 0
 

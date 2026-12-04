@@ -17,9 +17,11 @@ from font_builder.ft_utils import (
     compute_ligature_caret_positions,
     compute_x_avg_char_width,
 )
+from font_builder.merge import PREFERRED_BIZUD_CODEPOINTS
 from font_builder.patch_nerd import (
     KEEP_EXISTING_CONFLICTS,
     NERD_SET_SPECS,
+    POWERLINE_REPLACE_RANGES,
     is_powerline_divider,
     selected_nerd_sets,
     verify_nerd_source_sha256,
@@ -150,6 +152,7 @@ def validate_font(
     errors.extend(_check_nerd_fonts(font, cmap, config))
     errors.extend(_check_box_drawing_and_blocks(font, cmap, config))
     errors.extend(_check_source_mapping_preservation(font, config))
+    errors.extend(_check_hinting(font, cmap, config))
     if font_path is not None:
         errors.extend(_check_shaping(font_path, metrics))
     return errors
@@ -576,7 +579,7 @@ def _print_stage_diff_report(font: TTFont, config: BuildConfig, font_path: Path)
         f"expected_cmap={len(expected_cps)}, expected_uvs={len(expected_uvs)}, "
         f"explicit_excluded=[{excluded}]",
     )
-    for stage in ("merged", "nerd_patched", "patched", "optimized", "finalized"):
+    for stage in ("hack_adjusted", "hack_hinted", "merged", "nerd_patched", "finalized"):
         p = stage_path(config, stage, weight, ".ttf")
         if not p.exists():
             continue
@@ -903,6 +906,148 @@ def _check_box_drawing_and_blocks(
 
     errors.extend(_check_box_drawing_edges(cmap, glyph_set, config.metrics))
     errors.extend(_check_box_drawing_hack_preservation(font, cmap, glyph_set, config))
+    return errors
+
+
+def _glyph_instruction_length(font: TTFont, glyph_name: str) -> int:
+    glyph = font["glyf"][glyph_name]
+    program = getattr(glyph, "program", None)
+    if program is None:
+        return 0
+    return len(program.getBytecode())
+
+
+def _collect_hack_hint_sources(
+    config: BuildConfig,
+    weight: str,
+) -> tuple[set[int], set[str], set[int]] | None:
+    hack_path = config.hack_source_path(weight)
+    if not hack_path.exists():
+        return None
+
+    hack_font = TTFont(str(hack_path))
+    try:
+        hack_cps = set(hack_font.getBestCmap() or {})
+        hack_glyph_names = set(hack_font.getGlyphOrder())
+    finally:
+        hack_font.close()
+
+    common_hack_cps = set(hack_cps)
+    for weight_cfg in config.weights:
+        if weight_cfg.name == weight:
+            continue
+        other_path = config.hack_source_path(weight_cfg.name)
+        if not other_path.exists():
+            continue
+        other_font = TTFont(str(other_path))
+        try:
+            common_hack_cps &= set(other_font.getBestCmap() or {})
+        finally:
+            other_font.close()
+
+    weight_override_cps: set[int] = set()
+    bizud_path = config.bizud_source_path(weight)
+    if bizud_path.exists():
+        bizud_font = TTFont(str(bizud_path))
+        try:
+            bizud_cps = set(bizud_font.getBestCmap() or {})
+            weight_override_cps = (hack_cps - common_hack_cps) & bizud_cps
+        finally:
+            bizud_font.close()
+
+    powerline_replace_cps = {
+        cp for start, end in POWERLINE_REPLACE_RANGES for cp in range(start, end + 1)
+    }
+    non_hack_cps = set(PREFERRED_BIZUD_CODEPOINTS) | powerline_replace_cps | weight_override_cps
+    return hack_cps, hack_glyph_names, non_hack_cps
+
+
+def _check_hinting_tables(font: TTFont) -> list[str]:
+    errors = [
+        f"Hinting table '{tag}' is missing or empty"
+        for tag in ("fpgm", "prep")
+        if tag not in font or not font[tag].program.getBytecode()
+    ]
+    if "cvt " not in font or not font["cvt "].values:
+        errors.append("Hinting table 'cvt ' is missing or empty")
+    return errors
+
+
+def _check_non_hack_hinting(
+    cmap: dict[int, str],
+    hinted_lengths: dict[str, int],
+    uvs_nondefault_glyphs: set[str],
+    sources: tuple[set[int], set[str], set[int]] | None,
+) -> list[str]:
+    if sources is None:
+        hinted_preferred = [
+            f"U+{cp:04X}"
+            for cp in PREFERRED_BIZUD_CODEPOINTS
+            if (gname := cmap.get(cp)) is not None and gname in hinted_lengths
+        ]
+        return _format_sample_error("Preferred BIZUD glyphs must be unhinted", hinted_preferred)
+
+    hack_cps, hack_glyph_names, non_hack_cps = sources
+    glyph_to_cps: dict[str, set[int]] = {}
+    for cp, gname in cmap.items():
+        glyph_to_cps.setdefault(gname, set()).add(cp)
+
+    unexpected_hinted: list[str] = []
+    for gname in sorted(hinted_lengths):
+        if gname in uvs_nondefault_glyphs:
+            continue
+        cps = glyph_to_cps.get(gname)
+        if cps:
+            if (cps & non_hack_cps) or not (cps & hack_cps):
+                cp_label = ",".join(f"U+{cp:04X}" for cp in sorted(cps))
+                unexpected_hinted.append(f"{gname}({cp_label})")
+        elif gname not in hack_glyph_names:
+            unexpected_hinted.append(f"{gname}(unencoded)")
+
+    return _format_sample_error("Non-Hack glyphs must not have hinting", unexpected_hinted)
+
+
+def _check_hinting(
+    font: TTFont,
+    cmap: dict[int, str],
+    config: BuildConfig,
+) -> list[str]:
+    errors = _check_hinting_tables(font)
+    if "glyf" not in font or "maxp" not in font:
+        return [*errors, "Missing 'glyf' or 'maxp' table for hinting check"]
+
+    hinted_lengths = {
+        name: length
+        for name in font.getGlyphOrder()
+        if (length := _glyph_instruction_length(font, name)) > 0
+    }
+    max_instr = max(hinted_lengths.values(), default=0)
+    if max_instr == 0:
+        errors.append("No glyphs contain TrueType hinting instructions")
+    if font["maxp"].maxSizeOfInstructions < max_instr:
+        errors.append(
+            f"maxp.maxSizeOfInstructions ({font['maxp'].maxSizeOfInstructions}) "
+            f"< max glyph instruction size ({max_instr})",
+        )
+    if font["maxp"].maxFunctionDefs <= 0:
+        errors.append(f"maxp.maxFunctionDefs must be positive, got {font['maxp'].maxFunctionDefs}")
+
+    missing_ascii_hints = [
+        f"U+{cp:04X}"
+        for cp in range(0x21, 0x7F)
+        if (gname := cmap.get(cp)) is not None and gname not in hinted_lengths
+    ]
+    errors.extend(_format_sample_error("ASCII glyphs missing hinting", missing_ascii_hints))
+
+    uvs_nondefault_glyphs = {
+        target for target in _extract_uvs_map(font).values() if target is not None
+    }
+    hinted_uvs = sorted(g for g in uvs_nondefault_glyphs if g in hinted_lengths)
+    errors.extend(_format_sample_error("UVS variant glyphs must be unhinted", hinted_uvs))
+
+    weight = _infer_weight(font, config)
+    sources = _collect_hack_hint_sources(config, weight) if weight is not None else None
+    errors.extend(_check_non_hack_hinting(cmap, hinted_lengths, uvs_nondefault_glyphs, sources))
     return errors
 
 

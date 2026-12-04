@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
 
     metrics = config.metrics
     build_dir = config.build_dir
-    hack_path = build_dir / f"hack_adjusted-{args.weight}.sfd"
+    hack_path = build_dir / f"hack_hinted-{args.weight}.ttf"
     bizud_path = build_dir / f"bizud_adjusted-{args.weight}.sfd"
     output = output_path(config, args.weight)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -97,11 +97,13 @@ def main(argv: list[str] | None = None) -> int:
     replaced = 0
     for codepoint in PREFERRED_BIZUD_CODEPOINTS:
         if copy_glyph(bizud, base, codepoint):
+            base[codepoint].ttinstrs = b""
             replaced += 1
 
     weight_aligned = 0
     for codepoint in weight_overrides:
         if copy_glyph(bizud, base, codepoint):
+            base[codepoint].ttinstrs = b""
             weight_aligned += 1
 
     for codepoint, metric_name in SPACE_WIDTHS.items():

@@ -11,7 +11,7 @@ Hack と BIZ UDゴシックを合成し、Nerd Fonts の Symbols Only グリフ�
 - アイコン: Nerd Fonts Symbols Only
 - Python パッケージ管理: `uv`
 - フォント加工: `FontForge`
-- 自動ヒンティング: `ttfautohint` を欧文中心に適用し、日本語グリフのヒンティングは後段で除去
+- 自動ヒンティング: Hack 単体の中間 TTF に `ttfautohint` を適用した後に日本語・アイコンを無ヒントで合成
 - 実行環境: `Docker` (`linux/amd64`)
 - 見た目調整: 英字との厳密な中心一致より、日本語の仮想ボディ感を優先して BIZ UDGothic の縦位置を固定
 

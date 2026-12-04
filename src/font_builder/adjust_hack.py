@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from font_builder.config import BuildConfig, load_config
-from font_builder.ff_utils import glyph_exists, load_fontforge_modules
+from font_builder.ff_utils import glyph_exists, load_fontforge_modules, optimize_glyph_outline
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -17,7 +17,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def output_path(config: BuildConfig, weight: str) -> Path:
-    return config.build_dir / f"hack_adjusted-{weight}.sfd"
+    return config.build_dir / f"hack_adjusted-{weight}.ttf"
 
 
 def iter_target_codepoints() -> Iterable[int]:
@@ -69,6 +69,19 @@ def find_vertical_overflows(font, win_ascent: int, win_descent: int) -> list[str
     return overflows
 
 
+def _prepare_for_hinting(font) -> list[str]:
+    warnings: list[str] = []
+    for glyph in font.glyphs():
+        if not glyph.isWorthOutputting():
+            continue
+        warnings.extend(optimize_glyph_outline(glyph))
+        # 輪郭最適化後の点番号ずれで上流ヒントが破綻するのを防ぐ
+        glyph.ttinstrs = b""
+    for tag in ("fpgm", "prep", "cvt "):
+        font.setTableData(tag, None)
+    return warnings
+
+
 def main(argv: list[str] | None = None) -> int:
     fontforge_module, _ = load_fontforge_modules()
     args = parse_args(argv or sys.argv[1:])
@@ -96,11 +109,14 @@ def main(argv: list[str] | None = None) -> int:
             changed.append(f"U+{codepoint:04X}")
 
     overflows = find_vertical_overflows(font, config.metrics.win_ascent, config.metrics.win_descent)
+    warnings = _prepare_for_hinting(font)
 
-    font.save(str(output))
+    font.generate(str(output))
     print(f"[adjust_hack] source={source_path}")
     print(f"[adjust_hack] output={output}")
     print(f"[adjust_hack] normalized={len(changed)} glyphs")
+    for warning in warnings:
+        print(f"[adjust_hack] warning: {warning}")
     if overflows:
         print(f"[adjust_hack] vertical overflow glyphs={len(overflows)}")
         for entry in overflows[:20]:

@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from fontTools.ttLib import TTFont
+
 from .common import (
     check_commands,
     ensure_directories,
@@ -73,6 +75,16 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
     print(f"[Phase 2] Hack フォント加工 ({weight})")
     _run_fontforge("adjust_hack.py")
 
+    hack_adjusted = stage_path(config, "hack_adjusted", weight, ".ttf")
+    # FontForge は単一幅 TTF 生成時に 0 幅グリフを等幅へ上書きするため復元する
+    _restore_zero_widths(config.hack_source_path(weight), hack_adjusted)
+    hack_hinted = stage_path(config, "hack_hinted", weight, ".ttf")
+    print(f"[Phase 2.5] Hack ヒンティング ({weight})")
+    if skip_hinting:
+        shutil.copyfile(hack_adjusted, hack_hinted)
+    else:
+        _run_hinting(hack_adjusted, hack_hinted, root)
+
     print(f"[Phase 3] BIZ UDゴシック加工 ({weight})")
     _run_fontforge("adjust_bizud.py")
 
@@ -82,50 +94,10 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
     print(f"[Phase 5] Nerd Fonts パッチ ({weight})")
     _run_fontforge("patch_nerd.py")
 
-    print(f"[Phase 6] メタデータ調整 ({weight})")
-    run_command(
-        [
-            *python_command(),
-            "-m",
-            "font_builder.patch_tables",
-            "--weight",
-            weight,
-            "--config",
-            config_arg,
-        ],
-        cwd=root,
-    )
-
-    print(f"[Phase 7.1] アウトライン最適化 ({weight})")
-    _run_fontforge("optimize.py")
-
-    optimized = stage_path(config, "optimized", weight, ".ttf")
-    hinted = stage_path(config, "hinted", weight, ".ttf")
-    hint_stripped = stage_path(config, "hint_stripped", weight, ".ttf")
+    nerd_patched = stage_path(config, "nerd_patched", weight, ".ttf")
     finalized = stage_path(config, "finalized", weight, ".ttf")
 
-    print(f"[Phase 7.2] ヒンティング ({weight})")
-    if skip_hinting:
-        hinted.write_bytes(optimized.read_bytes())
-    else:
-        result = _run_hinting(optimized, hinted, root)
-        if not result:
-            hinted.write_bytes(optimized.read_bytes())
-
-    print(f"[Phase 7.25] 日本語グリフのヒンティング削除 ({weight})")
-    run_command(
-        [
-            *python_command(),
-            "src/font_builder/strip_japanese_hinting.py",
-            "--input",
-            str(hinted),
-            "--output",
-            str(hint_stripped),
-        ],
-        cwd=root,
-    )
-
-    print(f"[Phase 7.3] 最終メタデータ再適用 ({weight})")
+    print(f"[Phase 6] メタデータ調整・最終出力 ({weight})")
     run_command(
         [
             *python_command(),
@@ -136,7 +108,7 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
             "--config",
             config_arg,
             "--input",
-            str(hint_stripped),
+            str(nerd_patched),
             "--output",
             str(finalized),
         ],
@@ -148,18 +120,36 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
     print(f"=== Done: {final_path} ===")
 
 
-def _run_hinting(optimized: Path, hinted: Path, root: Path) -> bool:
+def _restore_zero_widths(source_path: Path, target_path: Path) -> None:
+    source = TTFont(str(source_path))
+    target = TTFont(str(target_path))
+    try:
+        zero_names = {name for name, (width, _) in source["hmtx"].metrics.items() if width == 0}
+        target_hmtx = target["hmtx"].metrics
+        changed = False
+        for name in zero_names:
+            if name in target_hmtx and target_hmtx[name][0] != 0:
+                target_hmtx[name] = (0, target_hmtx[name][1])
+                changed = True
+        if changed:
+            target.save(str(target_path))
+    finally:
+        source.close()
+        target.close()
+
+
+def _run_hinting(source: Path, hinted: Path, root: Path) -> None:
     command = [
         "ttfautohint",
         "--stem-width-mode=nnn",
         "--increase-x-height=14",
         "--no-info",
         "--fallback-script=latn",
-        str(optimized),
+        str(source),
         str(hinted),
     ]
     completed = subprocess.run(command, cwd=str(root), check=False)
     if completed.returncode != 0:
-        rc = completed.returncode
-        print(f"[build] warning: ttfautohint failed (exit {rc}), using unhinted font")
-    return completed.returncode == 0
+        raise SystemExit(
+            f"ttfautohint failed (exit {completed.returncode}): {source}",
+        )

@@ -45,7 +45,7 @@ hhea LineGap:    0
 | パッケージ管理 | **uv** | Python プロジェクト管理・依存解決・仮想環境 |
 | テーブル操作 | **fontTools** (uv 経由で管理) | name / OS/2 / hhea 等のメタデータ編集、TTX ダンプ、サブセット化 |
 | グリフ操作 | **FontForge** (system Python bindings) | フォントの読み込み、スケーリング、マージ、アウトライン最適化 |
-| ヒンティング | **ttfautohint** + 後処理 | 欧文中心の TrueType 自動ヒンティングと日本語グリフのヒント除去 |
+| ヒンティング | **ttfautohint** | 欧文（Hack 単体）への TrueType 自動ヒンティング（合成前に確定） |
 
 補助ツール（fontTools に付属、または検証用）:
 
@@ -63,8 +63,8 @@ hhea LineGap:    0
 
 - ローカルと CI のビルド・検証は Docker コンテナ内で実行する
 - Docker プラットフォームは `linux/amd64` を既定とし、Apple Silicon でも CI と同一条件に揃える
-- FontForge 依存スクリプト (`adjust_hack.py`, `adjust_bizud.py`, `merge.py`, `patch_nerd.py`, `optimize.py`) は `fontforge -script` で実行する
-- fontTools / PyYAML 依存スクリプト (`patch_tables.py`, `strip_japanese_hinting.py`, `validate.py`) は `uv run python` で実行する
+- FontForge 依存スクリプト (`adjust_hack.py`, `adjust_bizud.py`, `merge.py`, `patch_nerd.py`) は `fontforge -script` で実行する
+- fontTools / PyYAML 依存スクリプト (`patch_tables.py`, `validate.py`) は `uv run python` で実行する
 - `python3-fontforge` はシステム Python に入るため、`uv run python` からは直接 import しない前提とする
 
 ### 1.5 ディレクトリ構成
@@ -92,9 +92,7 @@ font-builder/
 │       ├── adjust_bizud.py   # BIZ UDゴシック加工
 │       ├── merge.py          # フォント合成
 │       ├── patch_nerd.py     # Nerd Fonts グリフパッチ
-│       ├── optimize.py       # アウトライン最適化
-│       ├── patch_tables.py   # メタデータ調整 (fontTools)
-│       ├── strip_japanese_hinting.py # 日本語グリフのヒンティング除去
+│       ├── patch_tables.py   # メタデータ調整・最終出力 (fontTools)
 │       ├── validate.py       # 検証スクリプト
 │       ├── common.py         # ビルド共通ユーティリティ（パス管理・コマンド実行）
 │       ├── config.py         # 設定管理（YAML ロード・スキーマ検証）
@@ -506,84 +504,47 @@ OS/2 と hhea のメトリクスを整合させることで、Windows / macOS �
 
 #### 出力
 
-- メタデータ調整済みフォント (`build/patched.ttf`)
+- 最終確定済みフォント (`build/finalized-{weight}.ttf`)
+- 最終フォントファイル (`dist/HA-Gothick-{weight}.ttf`)
 
 ---
 
-### フェーズ 7: ヒンティングと最適化
+### フェーズ 7: 輪郭最適化と欧文先行ヒンティング方針
 
-#### 入力
+輪郭最適化・ヒンティングは合成後の後処理ではなく、各素材加工および Hack 単体の段階で完結させる。合成後（フェーズ 6 の `patch_tables.py`）以降の FontForge 再生成は行わない。
 
-- メタデータ調整済みフォント (`build/patched.ttf`)
+#### 7.1 各素材加工時の輪郭最適化とヒント初期化
 
-#### 処理
+`ff_utils.optimize_glyph_outline()`（`correctDirection` / `canonicalContours` / `canonicalStart`）を各素材加工時に実行する:
 
-##### 7.1 アウトライン最適化
+- **Hack (`adjust_hack.py`)**: 幅調整・輪郭最適化のうえで上流命令および `fpgm` / `prep` / `cvt ` をクリアし、`build/hack_adjusted-{weight}.ttf` を出力する（出力直後に `build.py` が FontForge の単一幅 TTF 生成で上書きされた 0 幅結合マークの幅を復元する）。
+- **BIZ UDゴシック (`adjust_bizud.py`)**: スケーリング・配置調整・輪郭最適化のうえで全グリフの `ttinstrs` をクリアし、無ヒント状態を保証する。
+- **Nerd Fonts (`patch_nerd.py`)**: サイズ調整・輪郭最適化のうえでパッチ対象全グリフ（Powerline 置換含む）の `ttinstrs` をクリアし、無ヒント状態を保証する。
 
-FontForge スクリプト `src/font_builder/optimize.py` を使用して以下を実行:
+#### 7.2 Hack 単体の自動ヒンティング (ttfautohint)
 
-1. **オーバーラップ除去** — `removeOverlap()` で重複パスを統合
-2. **パス方向の統一** — TrueType: 外郭は時計回り、内郭は反時計回り
-3. **輪郭正規化** — `canonicalContours()` / `canonicalStart()` で輪郭順序と開始点を安定化
-4. **重複ポイント除去** — `round()` と `simplify()` で冗長なポイント・重複セグメントを削減
-5. **極値ポイントの追加** — カーブの極値位置にポイントを配置（ヒンティング品質向上）
-
-##### 7.2 自動ヒンティング (ttfautohint)
-`ttfautohint` は `stem-width-mode=nnn`、`increase-x-height=14`、`no-info`、`fallback-script=latn` を指定して `build/optimized-{weight}.ttf` から `build/hinted-{weight}.ttf` を生成する。
+合成前（フェーズ 2.5）に `ttfautohint` を Hack 単体の中間 TTF (`build/hack_adjusted-{weight}.ttf`) のみへ適用し、`build/hack_hinted-{weight}.ttf` を生成する。
 
 パラメータ:
 
 - `--stem-width-mode=nnn` — 各サイズでステム幅をスナップしない
 - `--increase-x-height=14` — 14ppem 以下で x-height を 1px 引き上げ
+- `--no-info` — バージョン文字列への ttfautohint 情報付与を抑制
 - `--fallback-script=latn` — 未認識グリフに Latin ヒントをフォールバック適用
 
-注意: `ttfautohint` は入力全体に対して実行するが、最終成果物では日本語グリフのヒンティングを後段で除去する。狙いは Hack 由来の欧文・記号の視認性を維持しつつ、日本語グリフに対する過剰なヒンティングで輪郭が荒れるのを避けることにある。
+このヒント確定済み Hack をベースに `merge.py` → `patch_nerd.py` で無ヒントの BIZ UDゴシック・Nerd Fonts を合成することで、`fpgm` / `prep` / `cvt ` および Hack 由来グリフ命令のみを保持し、和文・アイコン（未割当 GSUB / UVS 異体字を含む）を完全に無ヒントとする。
 
-**ヒンティング失敗時の動作:** `ttfautohint` が失敗した場合、警告を表示して最適化済みフォント（`optimized-{weight}.ttf`）をそのままヒント済みファイルとしてコピーし、後続の日本語ヒント除去・メタデータ再適用処理を継続する。
+**ヒンティング失敗時の動作:** 正式ビルドで `ttfautohint` が失敗した場合は即座にエラー終了する。試作向けの無ヒント出力は `build.py` に `--skip-hinting` を明示指定した場合のみ許可する。
 
-`build.py` には `--skip-hinting` オプションが存在し、これを指定すると ttfautohint をスキップして最適化済みフォントをそのまま使用する。
+#### 出力（中間生成物）
 
-##### 7.3 日本語グリフのヒンティング除去
-
-fontTools ベースの後処理 `src/font_builder/strip_japanese_hinting.py` を実行し、以下の範囲に対応するグリフの TrueType 命令を削除する。
-
-- CJK Symbols and Punctuation (`U+3000-U+303F`)
-- Hiragana (`U+3040-U+309F`)
-- Katakana (`U+30A0-U+30FF`)
-- Katakana Phonetic Extensions (`U+31F0-U+31FF`)
-- CJK Unified Ideographs Extension A (`U+3400-U+4DBF`)
-- CJK Unified Ideographs (`U+4E00-U+9FFF`)
-- CJK Compatibility Ideographs (`U+F900-U+FAFF`)
-- Halfwidth and Fullwidth Forms (`U+FF00-U+FFEF`)
-
-この処理では、対象グリフが複合グリフである場合に備えて、その構成要素として参照されるコンポーネントグリフも再帰的に収集してヒントを削除する。
-
-- 入力: `build/hinted-{weight}.ttf`
-- 出力: `build/hint_stripped-{weight}.ttf`
-
-##### 7.4 最終メタデータ再適用
-
-`patch_tables.py` を再実行して以下を確定する:
-
-- `maxp.maxSizeOfInstructions` の再計算（日本語ヒント除去後の整合）
-- name / OS/2 / hhea テーブルの最終確定
-
-- 入力: `build/hint_stripped-{weight}.ttf`
-- 出力: `build/finalized-{weight}.ttf`
-
-##### 7.5 サブセット化（任意）
-
-配布サイズ削減のためにグリフを絞る場合:
-
-`pyftsubset` では `build/finalized-{weight}.ttf` を入力とし、Latin、罫線、CJK、全角・半角記号、Powerline、Nerd Fonts PUA、Supplementary PUA を残したサブセットを `build/subset-{weight}.ttf` として出力する。
-
-#### 出力
-
-- アウトライン最適化済みフォント (`build/optimized-{weight}.ttf`)
-- ヒンティング適用済みフォント (`build/hinted-{weight}.ttf`)
-- 日本語ヒンティング除去済みフォント (`build/hint_stripped-{weight}.ttf`)
+- 加工済み Hack (`build/hack_adjusted-{weight}.ttf`)
+- ヒンティング確定済み Hack (`build/hack_hinted-{weight}.ttf`)
+- 加工済み BIZ UDゴシック (`build/bizud_adjusted-{weight}.sfd`)
+- 合成済みフォント (`build/merged-{weight}.ttf`)
+- Nerd Fonts パッチ済みフォント (`build/nerd_patched-{weight}.ttf`)
 - メタデータ最終確定済みフォント (`build/finalized-{weight}.ttf`)
-- 最終フォントファイル (`dist/HA-Gothick-Regular.ttf`)
+- 最終フォントファイル (`dist/HA-Gothick-{weight}.ttf`)
 
 ---
 
@@ -621,6 +582,8 @@ fontTools ベースの後処理 `src/font_builder/strip_japanese_hinting.py` を
 | Pomicons (`U+E000 ~ U+E00A`) の不在 | `True` |
 | Soft Hyphen (U+00AD) の不在 | `True` |
 | GDEF ligature caret | `True` |
+| ヒンティングテーブル (`fpgm` / `prep` / `cvt `) と `maxp` 整合 | 存在・非空、`maxSizeOfInstructions >= 最大グリフ命令長`、`maxFunctionDefs > 0` |
+| ヒンティング対象範囲 | ASCII 可視文字 (`U+0021 ~ U+007E`) に命令あり、ヒント保持グリフは Hack 由来のみ（BIZ UDゴシック・Nerd Fonts 由来は未割当 GSUB / UVS 異体字含め無ヒント） |
 
 既知の保留事項:
 
@@ -685,7 +648,7 @@ fn main() -> Result<(), Box<dyn Error>> {}
 - ホスト実行時:
   Docker イメージを `--platform linux/amd64` でビルドし、コンテナ内で同じ `build.sh` を再実行する
 - コンテナ内実行時:
-  FontForge / `uv` / `ttfautohint` ベースのビルド本体を実行し、`ttfautohint` 実行後に日本語グリフのヒンティング除去を行う
+  FontForge / `uv` / `ttfautohint` ベースのビルド本体を実行し、Hack 単体への `ttfautohint` 適用後に日本語・アイコンを無ヒントで合成して `patch_tables.py` で最終出力する
 
 オプション:
 
@@ -753,7 +716,7 @@ release/
 | グリフ幅が目標値に収束しない | 警告ログ + 強制設定 |
 | マージ時のコードポイント衝突 | フェーズ 4.2 の優先度テーブルに基づき解決、想定外の衝突はエラー停止 |
 | Nerd Fonts patcher 失敗 | 方式 B（自前マージ）にフォールバック |
-| ttfautohint 失敗 | ヒンティングなし版を出力し、その後の日本語ヒント除去処理はそのまま継続（警告付き） |
+| ttfautohint 失敗 | 即座にエラー停止（試作向けの無ヒント出力は `--skip-hinting` 明示指定時のみ許可） |
 | fontbakery FAIL 項目 | ビルド失敗とせず、レポートを出力して手動判断 |
 | uv sync 失敗 | ロックファイルの整合性を確認、`uv lock` で再生成 |
 

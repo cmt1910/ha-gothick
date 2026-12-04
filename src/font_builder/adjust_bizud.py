@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from font_builder.config import BuildConfig, load_config
-from font_builder.ff_utils import glyph_exists, load_fontforge_modules
+from font_builder.ff_utils import glyph_exists, load_fontforge_modules, optimize_glyph_outline
 
 KEEP_LATIN_CODEPOINTS = frozenset({0x00A5, 0x203E})
 EXPLICIT_HALF_WIDTH = frozenset({0x00A5, 0x203E})
@@ -306,6 +306,10 @@ def _adjust_all_glyphs(
             conflicts.append(f"{glyph.glyphname} ({cp_labels}) -> {kind}")
 
         _apply_glyph_adjustment(glyph, kind, metrics, y_offset)
+        if kind != "exclude":
+            optimize_glyph_outline(glyph)
+        # 縮小変形後に上流 BIZUD 命令が残ると Hack の cvt/fpgm と不整合を起こす
+        glyph.ttinstrs = b""
         if kind == "unclassified" and codepoints:
             cp_labels = ",".join(f"U+{cp:04X}" for cp in codepoints)
             unclassified_encoded.append(f"{glyph.glyphname} ({cp_labels}, w={source_width})")

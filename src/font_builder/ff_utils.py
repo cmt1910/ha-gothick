@@ -33,3 +33,17 @@ def copy_glyph(source_font, destination_font, codepoint: int) -> bool:
     destination_font.selection.select(("unicode",), codepoint)
     destination_font.paste()
     return True
+
+
+def optimize_glyph_outline(glyph) -> list[str]:
+    warnings: list[str] = []
+    for op_name, op in (
+        ("correctDirection", glyph.correctDirection),
+        ("canonicalContours", glyph.canonicalContours),
+        ("canonicalStart", glyph.canonicalStart),
+    ):
+        try:
+            op()
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"{glyph.glyphname}.{op_name}: {exc}")
+    return warnings

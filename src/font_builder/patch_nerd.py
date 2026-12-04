@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from font_builder.config import BuildConfig, load_config
-from font_builder.ff_utils import copy_glyph, glyph_exists, load_fontforge_modules
+from font_builder.ff_utils import (
+    copy_glyph,
+    glyph_exists,
+    load_fontforge_modules,
+    optimize_glyph_outline,
+)
 
 
 class NerdSetSpec(NamedTuple):
@@ -240,6 +245,9 @@ def _patch_nerd_glyphs(
             dividers += 1
         else:
             normals += 1
+        optimize_glyph_outline(glyph)
+        # Powerline 置換元や上流 Nerd の命令を残さない
+        glyph.ttinstrs = b""
 
     if unexpected:
         raise RuntimeError(
