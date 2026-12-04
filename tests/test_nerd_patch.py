@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from font_builder.adjust_hack import compute_vertical_cell_transform
 from font_builder.config import NerdFontsConfig, load_config
 from font_builder.nerd_specs import (
     NERD_SET_SPECS,
@@ -65,11 +66,17 @@ def _test_set_definitions_and_config() -> None:
 
 
 def _test_powerline_divider_transform() -> None:
-    sx, sy, ty = compute_powerline_divider_transform(1324, 1233, (-410, 1638), (-483, 1901))
+    sx, sy, ty = compute_powerline_divider_transform(1324, 1233, (-410, 1638), (-550, 2010))
     _check("x=0 must stay at 0", ok=abs(0.0 * sx) < 1e-6)
     _check("x=width must map to 1233", ok=abs(1324 * sx - 1233.0) < 1e-6)
-    _check("y=-410 must map to -483", ok=abs(-410 * sy + ty - (-483.0)) < 1e-6)
-    _check("y=1638 must map to 1901", ok=abs(1638 * sy + ty - 1901.0) < 1e-6)
+    _check("y=-410 must map to -550", ok=abs(-410 * sy + ty - (-550.0)) < 1e-6)
+    _check("y=1638 must map to 2010", ok=abs(1638 * sy + ty - 2010.0) < 1e-6)
+
+
+def _test_box_drawing_vertical_transform() -> None:
+    sy, ty = compute_vertical_cell_transform((-483, 1901), (-550, 2010))
+    _check("y=-483 must map to -550", ok=abs(-483 * sy + ty - (-550.0)) < 1e-6)
+    _check("y=1901 must map to 2010", ok=abs(1901 * sy + ty - 2010.0) < 1e-6)
 
 
 def _test_normal_icon_transform() -> None:
@@ -105,6 +112,7 @@ def _test_setup_script_matches_config() -> None:
 def main() -> int:
     _test_set_definitions_and_config()
     _test_powerline_divider_transform()
+    _test_box_drawing_vertical_transform()
     _test_normal_icon_transform()
     _test_setup_script_matches_config()
     print("[OK] nerd patch unit tests passed")

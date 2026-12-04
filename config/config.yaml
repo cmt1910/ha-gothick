@@ -13,16 +13,16 @@ metrics:
   ascender: 1556
   descender: -492
   line_gap: 0
-  typo_ascender: 1901
-  typo_descender: -483
+  typo_ascender: 2010
+  typo_descender: -550
   typo_line_gap: 0
-  win_ascent: 1901
-  win_descent: 483
+  win_ascent: 2010
+  win_descent: 550
   x_height: 1120
   cap_height: 1493
   is_fixed_pitch: true
-  y_offset: -70
-  bizud_visual_scale: 0.83
+  y_offset: -90
+  bizud_visual_scale: 0.92
 
 sources:
   hack:

@@ -95,6 +95,40 @@ def apply_slashed_zero(font) -> None:
     glyph.round()
 
 
+BOX_DRAWING_START = 0x2500
+BOX_DRAWING_END = 0x259F
+
+
+def compute_vertical_cell_transform(
+    source_vbounds: tuple[int, int],
+    target_vbounds: tuple[int, int],
+) -> tuple[float, float]:
+    src_desc, src_asc = source_vbounds
+    dst_desc, dst_asc = target_vbounds
+    sy = (dst_asc - dst_desc) / (src_asc - src_desc)
+    ty = dst_desc - src_desc * sy
+    return sy, ty
+
+
+def scale_box_drawing_vertically(
+    font,
+    source_vbounds: tuple[int, int],
+    target_vbounds: tuple[int, int],
+) -> int:
+    if source_vbounds == target_vbounds:
+        return 0
+    _, ps_mat = load_fontforge_modules()
+    sy, ty = compute_vertical_cell_transform(source_vbounds, target_vbounds)
+    matrix = ps_mat.compose(ps_mat.scale(1.0, sy), ps_mat.translate(0.0, ty))
+    scaled = 0
+    for codepoint in range(BOX_DRAWING_START, BOX_DRAWING_END + 1):
+        if not glyph_exists(font, codepoint):
+            continue
+        font[codepoint].transform(matrix)
+        scaled += 1
+    return scaled
+
+
 def find_vertical_overflows(font, win_ascent: int, win_descent: int) -> list[str]:
     overflows: list[str] = []
     lower_limit = -abs(win_descent)
@@ -149,6 +183,13 @@ def main(argv: list[str] | None = None) -> int:
 
     apply_slashed_zero(font)
 
+    source_vbounds = (
+        -abs(int(getattr(font, "os2_windescent", 0) or abs(font.descent))),
+        int(getattr(font, "os2_winascent", 0) or font.ascent),
+    )
+    target_vbounds = (-config.metrics.win_descent, config.metrics.win_ascent)
+    scaled_box = scale_box_drawing_vertically(font, source_vbounds, target_vbounds)
+
     overflows = find_vertical_overflows(font, config.metrics.win_ascent, config.metrics.win_descent)
     warnings = _prepare_for_hinting(font)
 
@@ -156,6 +197,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[adjust_hack] source={source_path}")
     print(f"[adjust_hack] output={output}")
     print(f"[adjust_hack] normalized={len(changed)} glyphs")
+    print(
+        f"[adjust_hack] scaled_box_drawing={scaled_box} "
+        f"({list(source_vbounds)}->{list(target_vbounds)})",
+    )
     for warning in warnings:
         print(f"[adjust_hack] warning: {warning}")
     if overflows:

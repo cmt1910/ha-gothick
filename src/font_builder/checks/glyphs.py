@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from fontTools.ttLib import TTFont
 
+from font_builder.adjust_hack import compute_vertical_cell_transform
 from font_builder.checks import format_sample_error, infer_weight
 from font_builder.ft_utils import glyph_bounds
 from font_builder.nerd_specs import (
@@ -270,6 +271,9 @@ def _check_box_drawing_hack_preservation(
     try:
         hack_cmap = hack_font.getBestCmap() or {}
         hack_gset = hack_font.getGlyphSet()
+        source_vbounds = (-hack_font["OS/2"].usWinDescent, hack_font["OS/2"].usWinAscent)
+        target_vbounds = (-config.metrics.win_descent, config.metrics.win_ascent)
+        sy, ty = compute_vertical_cell_transform(source_vbounds, target_vbounds)
         drifted: list[str] = []
         for cp in range(0x2500, 0x25A0):
             if cp not in cmap or cp not in hack_cmap:
@@ -278,7 +282,8 @@ def _check_box_drawing_hack_preservation(
             hack_b = glyph_bounds(hack_gset, hack_cmap[cp])
             if actual_b is None or hack_b is None:
                 continue
-            if any(abs(a - h) > 2.0 for a, h in zip(actual_b, hack_b, strict=True)):
+            expected_b = (hack_b[0], hack_b[1] * sy + ty, hack_b[2], hack_b[3] * sy + ty)
+            if any(abs(a - e) > 2.0 for a, e in zip(actual_b, expected_b, strict=True)):
                 drifted.append(f"U+{cp:04X}")
         if not drifted:
             return []
