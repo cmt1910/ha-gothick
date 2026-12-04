@@ -24,6 +24,8 @@ LATIN_REMOVE_RANGES = (
 )
 # 左端基準の結合濁点を直前文字の右上へ寄せるため
 KANA_MARK_RIGHT_INSET = 40.0
+# 和文用 y_offset を当てると欧文ベースラインより下に沈む
+CAP_HEIGHT_HALF_CODEPOINTS = frozenset({0x00A5})
 
 
 def classify_codepoint(
@@ -42,6 +44,8 @@ def classify_codepoint(
         return "zero_kana_mark"
     if unicodedata.category(chr(codepoint)) in ("Mn", "Me"):
         return "zero_latin_mark"
+    if codepoint in CAP_HEIGHT_HALF_CODEPOINTS:
+        return "half_cap_baseline"
     if codepoint in PREFERRED_BIZUD_CODEPOINTS:
         return "half"
     return classify_unencoded(source_width, target_upm)
@@ -75,7 +79,14 @@ def resolve_glyph_kind(
     if not non_excluded:
         return "exclude", True
 
-    for preferred in ("zero_kana_mark", "zero_latin_mark", "half", "full", "zero_keep"):
+    for preferred in (
+        "zero_kana_mark",
+        "zero_latin_mark",
+        "half_cap_baseline",
+        "half",
+        "full",
+        "zero_keep",
+    ):
         if preferred in non_excluded:
             return preferred, True
     return non_excluded[0], True
@@ -164,6 +175,23 @@ def fit_glyph_virtual_body(
     glyph.width = target_width
 
 
+def fit_half_cap_baseline(
+    glyph,
+    target_width: int,
+    cap_height: int,
+) -> None:
+    _, ps_mat = load_fontforge_modules()
+    xmin, ymin, xmax, ymax = glyph.boundingBox()
+    height = ymax - ymin
+    if height > 0 and cap_height > 0:
+        scale = cap_height / height
+        offset_x = (target_width - scale * (xmin + xmax)) / 2.0
+        offset_y = -ymin * scale
+        glyph.transform(ps_mat.scale(scale, scale))
+        glyph.transform(ps_mat.translate(offset_x, offset_y))
+    glyph.width = target_width
+
+
 def fit_kana_combining_mark(
     glyph,
     full_width: int,
@@ -234,6 +262,8 @@ def _apply_glyph_adjustment(glyph, kind: str, metrics, y_offset: float) -> None:
         glyph.clear()
     elif kind == "full":
         fit_glyph_virtual_body(glyph, metrics.full_width, y_offset, metrics.bizud_visual_scale)
+    elif kind == "half_cap_baseline":
+        fit_half_cap_baseline(glyph, metrics.half_width, metrics.cap_height)
     elif kind == "half":
         fit_glyph_virtual_body(glyph, metrics.half_width, y_offset, metrics.bizud_visual_scale)
     elif kind == "zero_kana_mark":
@@ -320,7 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[adjust_bizud] y_offset={y_offset} ({y_offset_source})")
     print(f"[adjust_bizud] visual_scale={visual_scale}")
     print(
-        f"[adjust_bizud] full={counts['full']} half={counts['half']} "
+        f"[adjust_bizud] full={counts['full']} "
+        f"half={counts['half'] + counts['half_cap_baseline']} "
         f"zero_kana={counts['zero_kana_mark']} zero_latin={counts['zero_latin_mark']} "
         f"zero_kept={counts['zero_keep']} removed={counts['exclude']} "
         f"unclassified={counts['unclassified']} separated_altuni={len(separated)}",

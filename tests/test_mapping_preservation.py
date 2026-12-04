@@ -123,6 +123,14 @@ def _test_classify_preserves_bizud_only_latin() -> None:
         "BIZUD-only half kept",
         ok=classify_codepoint(0x0193, 1024, 2048, hack_cps) == "half",
     )
+    _check(
+        "Yen sign aligned to cap height and baseline",
+        ok=classify_codepoint(0x00A5, 1024, 2048, hack_cps) == "half_cap_baseline",
+    )
+    _check(
+        "Overline stays half virtual body",
+        ok=classify_codepoint(0x203E, 1024, 2048, hack_cps) == "half",
+    )
 
 
 def _add_minimal_hinting(font: TTFont) -> None:
