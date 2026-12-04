@@ -8,13 +8,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from font_builder.config import NerdFontsConfig, load_config
-from font_builder.patch_nerd import (
+from font_builder.nerd_specs import (
     NERD_SET_SPECS,
-    compute_normal_icon_transform,
-    compute_powerline_divider_transform,
     expected_nerd_glyph_count,
     iter_target_codepoints,
     selected_nerd_sets,
+)
+from font_builder.patch_nerd import (
+    compute_normal_icon_transform,
+    compute_powerline_divider_transform,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

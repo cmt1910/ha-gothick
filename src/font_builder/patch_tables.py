@@ -11,17 +11,18 @@ from fontTools.ttLib.tables import otTables
 from fontTools.ttLib.tables._c_m_a_p import cmap_format_14
 
 from font_builder.common import stage_path
-from font_builder.config import BuildConfig, load_config
+from font_builder.config import BuildConfig, MetricsConfig, load_config
 from font_builder.ft_utils import (
     collect_ligature_components,
     compute_ligature_caret_positions,
     compute_x_avg_char_width,
+    extract_uvs_map,
 )
+from font_builder.policy import EXPLICIT_EXCLUDED_CODEPOINTS
 
 _FS_SELECTION_BOLD = 1 << 5
 _FS_SELECTION_REGULAR = 1 << 6
 _FS_SELECTION_USE_TYPO_METRICS = 1 << 7
-EXPLICIT_EXCLUDED_CODEPOINTS = frozenset({0x00AD})
 
 
 def main() -> None:
@@ -72,7 +73,21 @@ def patch_tables(font: TTFont, config: BuildConfig, weight: str) -> None:
             14: config.font.license_url,
         },
     )
+    _patch_os2_table(font, metrics, weight)
+    _patch_hhea_head_tables(font, metrics, weight, opentype_version)
 
+    bizud_sfd = stage_path(config, "bizud_adjusted", weight, ".sfd")
+    if bizud_sfd.exists():
+        restore_uvs_from_sfd(font, bizud_sfd)
+
+    _subset_font(font)
+    _patch_post_table(font, metrics)
+    _ensure_gdef_mark_classes(font)
+    _ensure_ligature_carets(font)
+    font["OS/2"].xAvgCharWidth = compute_x_avg_char_width(font)
+
+
+def _patch_os2_table(font: TTFont, metrics: MetricsConfig, weight: str) -> None:
     os2 = font["OS/2"]
     os2.sTypoAscender = metrics.typo_ascender
     os2.sTypoDescender = metrics.typo_descender
@@ -92,6 +107,13 @@ def patch_tables(font: TTFont, config: BuildConfig, weight: str) -> None:
         os2.fsSelection &= ~_FS_SELECTION_BOLD
         os2.fsSelection |= _FS_SELECTION_REGULAR
 
+
+def _patch_hhea_head_tables(
+    font: TTFont,
+    metrics: MetricsConfig,
+    weight: str,
+    opentype_version: str,
+) -> None:
     hhea = font["hhea"]
     hhea.ascent = metrics.win_ascent
     hhea.descent = -metrics.win_descent
@@ -103,19 +125,13 @@ def patch_tables(font: TTFont, config: BuildConfig, weight: str) -> None:
     head.macStyle = 1 if weight.lower() == "bold" else 0
     head.fontRevision = float(opentype_version)
 
-    bizud_sfd = stage_path(config, "bizud_adjusted", weight, ".sfd")
-    if bizud_sfd.exists():
-        restore_uvs_from_sfd(font, bizud_sfd)
 
-    _subset_font(font)
+def _patch_post_table(font: TTFont, metrics: MetricsConfig) -> None:
     post = font["post"]
     post.isFixedPitch = 1 if metrics.is_fixed_pitch else 0
     post.formatType = 2.0
     post.extraNames = []
     post.mapping = {}
-    _ensure_gdef_mark_classes(font)
-    _ensure_ligature_carets(font)
-    os2.xAvgCharWidth = compute_x_avg_char_width(font)
 
 
 def _patch_name_table(font: TTFont, entries: dict[int, str]) -> None:
@@ -189,20 +205,11 @@ def restore_uvs_from_sfd(font: TTFont, sfd_path: Path) -> int:
     return restored
 
 
-def _uvs_selector_codepoints(font: TTFont) -> set[int]:
-    selectors: set[int] = set()
-    for table in font["cmap"].tables:
-        if table.format == 14:
-            selectors.update(table.uvsDict.keys())
-    return selectors
-
-
 def _subset_font(font: TTFont) -> None:
     cmap = font.getBestCmap()
+    uvs_selectors = {selector for _, selector in extract_uvs_map(font)}
     # 異体字セレクタを渡さないと fontTools.subset が format 14 と参照グリフを落とす
-    keep_codepoints = sorted(
-        (set(cmap) - EXPLICIT_EXCLUDED_CODEPOINTS) | _uvs_selector_codepoints(font),
-    )
+    keep_codepoints = sorted((set(cmap) - EXPLICIT_EXCLUDED_CODEPOINTS) | uvs_selectors)
 
     options = subset.Options()
     options.name_IDs = ["*"]

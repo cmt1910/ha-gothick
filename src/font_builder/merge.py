@@ -1,13 +1,19 @@
 from __future__ import annotations
 
-import argparse
-import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from font_builder.config import BuildConfig, load_config
-from font_builder.ff_utils import copy_glyph, glyph_exists, load_fontforge_modules
+from font_builder.common import parse_common_args, stage_path
+from font_builder.ff_utils import (
+    copy_glyph,
+    encoded_codepoints,
+    glyph_exists,
+    load_fontforge_modules,
+)
+from font_builder.policy import PREFERRED_BIZUD_CODEPOINTS
 
-PREFERRED_BIZUD_CODEPOINTS = (0x00A5, 0x203E)
+if TYPE_CHECKING:
+    from font_builder.config import BuildConfig
+
 SPACE_WIDTHS = {
     0x0020: "half_width",
     0x00A0: "half_width",
@@ -15,32 +21,6 @@ SPACE_WIDTHS = {
     0x2003: "full_width",
     0x3000: "full_width",
 }
-
-
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Merge adjusted Hack and BIZ UDGothic.")
-    parser.add_argument("--weight", required=True)
-    parser.add_argument("--config", required=True)
-    return parser.parse_args(argv)
-
-
-def output_path(config: BuildConfig, weight: str) -> Path:
-    return config.build_dir / f"merged-{weight}.ttf"
-
-
-def _encoded_codepoints(font) -> set[int]:
-    codepoints: set[int] = set()
-    for glyph in font.glyphs():
-        if not glyph.isWorthOutputting():
-            continue
-        if glyph.unicode >= 0:
-            codepoints.add(int(glyph.unicode))
-        for alt in getattr(glyph, "altuni", None) or ():
-            if not alt or alt[0] is None or alt[0] < 0:
-                continue
-            if len(alt) < 2 or alt[1] in (-1, None):
-                codepoints.add(int(alt[0]))
-    return codepoints
 
 
 def collect_weight_asymmetric_bizud_overrides(
@@ -53,14 +33,14 @@ def collect_weight_asymmetric_bizud_overrides(
     if len(config.weights) <= 1:
         return []
 
-    current_cps = _encoded_codepoints(base_font)
+    current_cps = encoded_codepoints(base_font)
     common_hack_cps = set(current_cps)
     for weight_cfg in config.weights:
         if weight_cfg.name == current_weight:
             continue
         other_hack = fontforge_module.open(str(config.hack_source_path(weight_cfg.name)))
         try:
-            common_hack_cps &= _encoded_codepoints(other_hack)
+            common_hack_cps &= encoded_codepoints(other_hack)
         finally:
             other_hack.close()
 
@@ -71,14 +51,12 @@ def collect_weight_asymmetric_bizud_overrides(
 
 def main(argv: list[str] | None = None) -> int:
     fontforge_module, _ = load_fontforge_modules()
-    args = parse_args(argv or sys.argv[1:])
-    config = load_config(args.config)
+    args, config = parse_common_args("Merge adjusted Hack and BIZ UDGothic.", argv)
 
     metrics = config.metrics
-    build_dir = config.build_dir
-    hack_path = build_dir / f"hack_hinted-{args.weight}.ttf"
-    bizud_path = build_dir / f"bizud_adjusted-{args.weight}.sfd"
-    output = output_path(config, args.weight)
+    hack_path = stage_path(config, "hack_hinted", args.weight, ".ttf")
+    bizud_path = stage_path(config, "bizud_adjusted", args.weight, ".sfd")
+    output = stage_path(config, "merged", args.weight, ".ttf")
     output.parent.mkdir(parents=True, exist_ok=True)
 
     base = fontforge_module.open(str(hack_path))

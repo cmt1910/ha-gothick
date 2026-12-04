@@ -13,9 +13,9 @@ from fontTools.ttLib import newTable
 from fontTools.ttLib.tables.ttProgram import Program
 
 from font_builder.adjust_bizud import classify_codepoint
+from font_builder.checks.sources import check_hinting
 from font_builder.config import load_config
 from font_builder.patch_tables import _subset_font, restore_uvs_from_sfd
-from font_builder.validate import _check_hinting
 
 if TYPE_CHECKING:
     from fontTools.ttLib import TTFont
@@ -145,28 +145,26 @@ def _test_check_hinting_detects_violations() -> None:
 
     font = _build_minimal_ttf()
     _add_minimal_hinting(font)
-    errors = _check_hinting(font, font.getBestCmap(), config)
+    errors = check_hinting(font, font.getBestCmap(), config)
     _check(f"Valid minimal hinted font should pass, got: {errors}", ok=not errors)
 
-    # UVS variant with hinting must fail
     with tempfile.TemporaryDirectory() as tmpdir:
         sfd_path = Path(tmpdir) / "bizud.sfd"
         sfd_path.write_text("StartChar: uni5026.aalt\nAltUni2: 005026.0e0100.0\nEndChar\n")
         restore_uvs_from_sfd(font, sfd_path)
     font["glyf"]["uni5026.aalt"].program = Program()
     font["glyf"]["uni5026.aalt"].program.fromBytecode(b"\x00")
-    errors = _check_hinting(font, font.getBestCmap(), config)
+    errors = check_hinting(font, font.getBestCmap(), config)
     _check(
         f"UVS variant with hinting must fail, got: {errors}",
         ok=any("UVS variant" in err for err in errors),
     )
 
-    # Missing fpgm and undersized maxSizeOfInstructions must fail
     font2 = _build_minimal_ttf()
     _add_minimal_hinting(font2)
     del font2["fpgm"]
     font2["maxp"].maxSizeOfInstructions = 1
-    errors2 = _check_hinting(font2, font2.getBestCmap(), config)
+    errors2 = check_hinting(font2, font2.getBestCmap(), config)
     _check(
         f"Missing fpgm must fail, got: {errors2}",
         ok=any("fpgm" in err for err in errors2),

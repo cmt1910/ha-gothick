@@ -1,23 +1,9 @@
 from __future__ import annotations
 
-import argparse
-import sys
 from collections.abc import Iterable
-from pathlib import Path
 
-from font_builder.config import BuildConfig, load_config
+from font_builder.common import parse_common_args, stage_path
 from font_builder.ff_utils import glyph_exists, load_fontforge_modules, optimize_glyph_outline
-
-
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Adjust Hack font metrics.")
-    parser.add_argument("--weight", required=True)
-    parser.add_argument("--config", required=True)
-    return parser.parse_args(argv)
-
-
-def output_path(config: BuildConfig, weight: str) -> Path:
-    return config.build_dir / f"hack_adjusted-{weight}.ttf"
 
 
 def iter_target_codepoints() -> Iterable[int]:
@@ -84,14 +70,12 @@ def _prepare_for_hinting(font) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     fontforge_module, _ = load_fontforge_modules()
-    args = parse_args(argv or sys.argv[1:])
-    config = load_config(args.config)
+    args, config = parse_common_args("Adjust Hack font metrics.", argv)
     source_path = config.hack_source_path(args.weight)
     target_width = config.metrics.half_width
     expected_upm = config.metrics.upm
 
-    source_path.parent.mkdir(parents=True, exist_ok=True)
-    output = output_path(config, args.weight)
+    output = stage_path(config, "hack_adjusted", args.weight, ".ttf")
     output.parent.mkdir(parents=True, exist_ok=True)
 
     font = fontforge_module.open(str(source_path))

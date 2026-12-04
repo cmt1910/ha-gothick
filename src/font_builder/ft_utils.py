@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
-if TYPE_CHECKING:
-    from fontTools.ttLib import TTFont
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.ttLib import TTFont
 
 
 def compute_x_avg_char_width(font: TTFont) -> int:
@@ -49,3 +49,47 @@ def compute_ligature_caret_positions(
             positions.append(round(lig_width * cumulative / total_width))
         return positions
     return [round(lig_width * index / count) for index in range(1, count)]
+
+
+def restore_zero_widths(source_path: Path, target_path: Path) -> None:
+    source = TTFont(str(source_path))
+    target = TTFont(str(target_path))
+    try:
+        zero_names = {name for name, (width, _) in source["hmtx"].metrics.items() if width == 0}
+        target_hmtx = target["hmtx"].metrics
+        changed = False
+        for name in zero_names:
+            if name in target_hmtx and target_hmtx[name][0] != 0:
+                target_hmtx[name] = (0, target_hmtx[name][1])
+                changed = True
+        if changed:
+            target.save(str(target_path))
+    finally:
+        source.close()
+        target.close()
+
+
+def extract_uvs_map(font: TTFont) -> dict[tuple[int, int], str | None]:
+    uvs: dict[tuple[int, int], str | None] = {}
+    for table in font["cmap"].tables:
+        if table.format != 14:
+            continue
+        for selector, entries in table.uvsDict.items():
+            for codepoint, glyph_name in entries:
+                uvs[(codepoint, selector)] = glyph_name
+    return uvs
+
+
+def gdef_class_defs(font: TTFont) -> dict[str, int]:
+    if "GDEF" not in font:
+        return {}
+    gcd = getattr(font["GDEF"].table, "GlyphClassDef", None)
+    if gcd is None or gcd.classDefs is None:
+        return {}
+    return gcd.classDefs
+
+
+def glyph_bounds(glyph_set, glyph_name: str) -> tuple[float, float, float, float] | None:
+    pen = BoundsPen(glyph_set)
+    glyph_set[glyph_name].draw(pen)
+    return pen.bounds

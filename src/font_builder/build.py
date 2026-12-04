@@ -6,8 +6,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from fontTools.ttLib import TTFont
-
 from .common import (
     check_commands,
     ensure_directories,
@@ -17,6 +15,7 @@ from .common import (
     stage_path,
 )
 from .config import BuildConfig, load_config
+from .ft_utils import restore_zero_widths
 
 
 def main() -> None:
@@ -77,7 +76,7 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
 
     hack_adjusted = stage_path(config, "hack_adjusted", weight, ".ttf")
     # FontForge は単一幅 TTF 生成時に 0 幅グリフを等幅へ上書きするため復元する
-    _restore_zero_widths(config.hack_source_path(weight), hack_adjusted)
+    restore_zero_widths(config.hack_source_path(weight), hack_adjusted)
     hack_hinted = stage_path(config, "hack_hinted", weight, ".ttf")
     print(f"[Phase 2.5] Hack ヒンティング ({weight})")
     if skip_hinting:
@@ -118,24 +117,6 @@ def build_weight(config: BuildConfig, weight: str, *, skip_hinting: bool) -> Non
     final_path = final_font_path(config, weight)
     shutil.copyfile(finalized, final_path)
     print(f"=== Done: {final_path} ===")
-
-
-def _restore_zero_widths(source_path: Path, target_path: Path) -> None:
-    source = TTFont(str(source_path))
-    target = TTFont(str(target_path))
-    try:
-        zero_names = {name for name, (width, _) in source["hmtx"].metrics.items() if width == 0}
-        target_hmtx = target["hmtx"].metrics
-        changed = False
-        for name in zero_names:
-            if name in target_hmtx and target_hmtx[name][0] != 0:
-                target_hmtx[name] = (0, target_hmtx[name][1])
-                changed = True
-        if changed:
-            target.save(str(target_path))
-    finally:
-        source.close()
-        target.close()
 
 
 def _run_hinting(source: Path, hinted: Path, root: Path) -> None:

@@ -11,7 +11,10 @@ from pathlib import Path
 from .config import BuildConfig, load_config
 
 
-def parse_common_args(description: str) -> tuple[argparse.Namespace, BuildConfig]:
+def parse_common_args(
+    description: str,
+    argv: list[str] | None = None,
+) -> tuple[argparse.Namespace, BuildConfig]:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--weight", required=True, help="Build target weight, e.g. Regular or Bold")
     parser.add_argument(
@@ -19,7 +22,7 @@ def parse_common_args(description: str) -> tuple[argparse.Namespace, BuildConfig
         default=str(Path("config/config.yaml")),
         help="Path to config.yaml",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     config = load_config(args.config)
     return args, config
 

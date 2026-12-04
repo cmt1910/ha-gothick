@@ -35,6 +35,29 @@ def copy_glyph(source_font, destination_font, codepoint: int) -> bool:
     return True
 
 
+def glyph_codepoints(glyph) -> list[int]:
+    codepoints: list[int] = []
+    if glyph.unicode >= 0:
+        codepoints.append(int(glyph.unicode))
+    for alt in getattr(glyph, "altuni", None) or ():
+        if not alt:
+            continue
+        uni = alt[0]
+        vs = alt[1] if len(alt) > 1 else -1
+        if uni is not None and uni >= 0 and vs in (-1, None) and int(uni) not in codepoints:
+            codepoints.append(int(uni))
+    return codepoints
+
+
+def encoded_codepoints(font) -> set[int]:
+    codepoints: set[int] = set()
+    for glyph in font.glyphs():
+        if not glyph.isWorthOutputting():
+            continue
+        codepoints.update(glyph_codepoints(glyph))
+    return codepoints
+
+
 def optimize_glyph_outline(glyph) -> list[str]:
     warnings: list[str] = []
     for op_name, op in (

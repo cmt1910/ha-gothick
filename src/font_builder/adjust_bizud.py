@@ -1,62 +1,29 @@
 from __future__ import annotations
 
-import argparse
-import sys
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from font_builder.config import BuildConfig, load_config
-from font_builder.ff_utils import glyph_exists, load_fontforge_modules, optimize_glyph_outline
+from font_builder.common import parse_common_args, stage_path
+from font_builder.ff_utils import (
+    encoded_codepoints,
+    glyph_codepoints,
+    glyph_exists,
+    load_fontforge_modules,
+    optimize_glyph_outline,
+)
+from font_builder.policy import COMBINING_KANA_MARKS, PREFERRED_BIZUD_CODEPOINTS, in_ranges
 
-KEEP_LATIN_CODEPOINTS = frozenset({0x00A5, 0x203E})
-EXPLICIT_HALF_WIDTH = frozenset({0x00A5, 0x203E})
-COMBINING_KANA_MARKS = frozenset({0x3099, 0x309A})
+if TYPE_CHECKING:
+    from font_builder.config import BuildConfig
+
 LATIN_REMOVE_RANGES = (
     (0x0000, 0x00FF),
     (0x0100, 0x024F),
 )
 # 左端基準の結合濁点を直前文字の右上へ寄せるため
 KANA_MARK_RIGHT_INSET = 40.0
-
-
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Adjust BIZ UDGothic metrics.")
-    parser.add_argument("--weight", required=True)
-    parser.add_argument("--config", required=True)
-    return parser.parse_args(argv)
-
-
-def output_path(config: BuildConfig, weight: str) -> Path:
-    return config.build_dir / f"bizud_adjusted-{weight}.sfd"
-
-
-def in_ranges(codepoint: int, ranges: tuple[tuple[int, int], ...]) -> bool:
-    return any(start <= codepoint <= end for start, end in ranges)
-
-
-def glyph_codepoints(glyph) -> list[int]:
-    codepoints: list[int] = []
-    if glyph.unicode >= 0:
-        codepoints.append(int(glyph.unicode))
-    for alt in getattr(glyph, "altuni", None) or ():
-        if not alt:
-            continue
-        uni = alt[0]
-        vs = alt[1] if len(alt) > 1 else -1
-        if uni is not None and uni >= 0 and vs in (-1, None) and int(uni) not in codepoints:
-            codepoints.append(int(uni))
-    return codepoints
-
-
-def _encoded_codepoints(font) -> set[int]:
-    codepoints: set[int] = set()
-    for glyph in font.glyphs():
-        if not glyph.isWorthOutputting():
-            continue
-        codepoints.update(glyph_codepoints(glyph))
-    return codepoints
 
 
 def classify_codepoint(
@@ -67,7 +34,7 @@ def classify_codepoint(
 ) -> str:
     if (
         in_ranges(codepoint, LATIN_REMOVE_RANGES)
-        and codepoint not in KEEP_LATIN_CODEPOINTS
+        and codepoint not in PREFERRED_BIZUD_CODEPOINTS
         and (hack_codepoints is None or codepoint in hack_codepoints)
     ):
         return "exclude"
@@ -75,7 +42,7 @@ def classify_codepoint(
         return "zero_kana_mark"
     if unicodedata.category(chr(codepoint)) in ("Mn", "Me"):
         return "zero_latin_mark"
-    if codepoint in EXPLICIT_HALF_WIDTH:
+    if codepoint in PREFERRED_BIZUD_CODEPOINTS:
         return "half"
     return classify_unencoded(source_width, target_upm)
 
@@ -320,18 +287,17 @@ def _adjust_all_glyphs(
 
 def main(argv: list[str] | None = None) -> int:
     fontforge_module, _ = load_fontforge_modules()
-    args = parse_args(argv or sys.argv[1:])
-    config = load_config(args.config)
+    args, config = parse_common_args("Adjust BIZ UDGothic metrics.", argv)
     target_upm = config.metrics.upm
     visual_scale = config.metrics.bizud_visual_scale
     source_path = config.bizud_source_path(args.weight)
     hack_path = config.hack_source_path(args.weight)
-    output = output_path(config, args.weight)
+    output = stage_path(config, "bizud_adjusted", args.weight, ".sfd")
     output.parent.mkdir(parents=True, exist_ok=True)
 
     hack_font = fontforge_module.open(str(hack_path))
     try:
-        hack_codepoints = frozenset(_encoded_codepoints(hack_font))
+        hack_codepoints = frozenset(encoded_codepoints(hack_font))
     finally:
         hack_font.close()
 
