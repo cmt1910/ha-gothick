@@ -2,44 +2,22 @@
 
 ![サンプル画像](./docs/sample.png)
 
-Hack と BIZ UDゴシックを合成し、Nerd Fonts の Symbols Only グリフを統合した日本語対応等幅プログラミングフォントのビルド環境です。
+欧文フォント **Hack** と日本語フォント **BIZ UDGothic** を合成し、**Nerd Fonts Symbols Only** のアイコンを統合した日本語対応の等幅プログラミングフォント（半角:全角 = 1:2）です。
 
-## 構成
-
-- 欧文: Hack
-- 日本語: BIZ UDGothic
-- アイコン: Nerd Fonts Symbols Only
-- Python パッケージ管理: `uv`
-- フォント加工: `FontForge`
-- 自動ヒンティング: Hack 単体の中間 TTF に `ttfautohint` を適用した後に日本語・アイコンを無ヒントで合成
-- 実行環境: `Docker` (`linux/amd64`)
-- 見た目調整: 英字との厳密な中心一致より、日本語の仮想ボディ感を優先して BIZ UDGothic の縦位置を固定
-
-詳細仕様は [docs/spec.md](docs/spec.md) を参照してください。
+設計方針・仕様の詳細は [docs/spec.md](docs/spec.md)、ビルドパラメータは [config/config.yaml](config/config.yaml) を参照してください。
 
 ## 前提ツール
 
 - `docker`
 
-ローカル実行はホストに `uv` / `fontforge` / `ttfautohint` を直接入れず、Docker コンテナ内で行います。Apple Silicon 環境でも CI と同じ結果になるよう、既定で `linux/amd64` イメージを使用します。
+ローカル環境（Apple Silicon 含む）と CI の出力を一致させるため、ビルド・検証は `linux/amd64` の Docker コンテナ内で実行します。
 
-確認コマンド:
+## セットアップ（ソースフォント取得）
 
-```bash
-docker --version
-```
-
-利用可能な環境変数:
+初回はビルド用イメージを作成し、コンテナ内でソースフォントの取得と依存同期を実行します。
 
 ```bash
-DOCKER_IMAGE=ha-gothick-build:latest
-DOCKER_PLATFORM=linux/amd64
-PYTHON_VERSION=3.12   # uv sync で使用する Python バージョン（デフォルト: 3.12）
-```
-
-CI と同じ前処理だけを先に実行したい場合:
-
-```bash
+docker build --platform linux/amd64 -t ha-gothick-build:latest .
 docker run --rm \
   --platform linux/amd64 \
   --user "$(id -u):$(id -g)" \
@@ -51,61 +29,28 @@ docker run --rm \
   bash ./setup_build_env.sh
 ```
 
-この前処理では `uv sync --extra dev --python 3.12` を実行し、Hack / BIZ UDゴシック / Nerd Fonts Symbols Only を `sources/` に取得します。
-
-## ソースフォント配置
-
-`setup_build_env.sh` を使わず手動で進める場合は、以下のファイルを配置してからビルドしてください。
-
-```text
-sources/
-├── hack/
-│   ├── Hack-Regular.ttf
-│   └── Hack-Bold.ttf
-├── bizud/
-│   ├── BIZUDGothic-Regular.ttf
-│   └── BIZUDGothic-Bold.ttf
-└── nerd/
-    └── SymbolsNerdFont-Regular.ttf
-```
-
-設定値は [config/config.yaml](config/config.yaml) で管理します。既定では `metrics.y_offset: 0` を使い、日本語グリフを不自然に下げずに元の重心を維持します。
+手動で配置する場合は、[config/config.yaml](config/config.yaml) の `sources` / `weights` で指定された TTF ファイルを `sources/` 配下に配置してください。
 
 ## ビルド
-
-全ウェイトをビルド:
 
 ```bash
 bash ./build.sh
 ```
 
-単一ウェイトのみビルド:
+単一ウェイト指定（`--weight Regular`）やクリーンアップ（`--clean`）などのオプションは `bash ./build.sh --help` を参照してください。
 
-```bash
-bash ./build.sh --weight Regular
+成功すると `dist/` に以下が出力されます。
+
+```text
+dist/
+├── HA-Gothick-Regular.ttf
+├── HA-Gothick-Bold.ttf
+└── LICENSE.txt
 ```
-
-カスタム設定ファイルを使用:
-
-```bash
-bash ./build.sh --config path/to/custom-config.yaml
-```
-
-中間生成物を削除:
-
-```bash
-bash ./build.sh --clean
-```
-
-`build.sh` はホスト上では Docker イメージをビルドし、そのコンテナ内で実際のビルド処理を実行します。
 
 ## 検証
 
-```bash
-bash ./validate.sh
-```
-
-`validate.sh` は `uv` を利用して `src/font_builder/validate.py` と `fontbakery check-universal` を実行し、TTX ダンプを `build/ttx/` に出力します。ローカルでは `build.sh` と同じ Docker イメージ内での実行を推奨します。例えば次のように実行できます。
+生成済みフォントの構造検証・`fontbakery` チェック・TTX ダンプ出力を実行します。
 
 ```bash
 docker run --rm \
@@ -116,50 +61,26 @@ docker run --rm \
   -v "$PWD:/work" \
   -w /work \
   ha-gothick-build:latest \
-  bash -lc './validate.sh'
+  bash ./validate.sh
 ```
 
-## Lint
+## 開発（Lint / Format / Test）
 
-`Ruff` は `dev` 依存に含めています。ローカルでは次で実行できます。
+ローカルに `uv` がある場合は直接、ない場合は上記コンテナ内で実行できます。
 
 ```bash
 uv run ruff check .
-```
-
-必要なら自動整形可能な項目だけ先に修正します。
-
-```bash
-uv run ruff check . --fix
-```
-
-## Format
-
-Lintと同様に`Ruff`を使用します。
-
-```bash
 uv run ruff format .
+uv run python tests/test_mapping_preservation.py
+uv run python tests/test_nerd_patch.py
 ```
 
-## 出力
+FontForge 依存のテストはコンテナ内で実行します。
 
-ビルド成功時の成果物:
-
-```text
-dist/
-├── HA-Gothick-Regular.ttf
-├── HA-Gothick-Bold.ttf
-├── LICENSE.txt
-└── README.md
+```bash
+fontforge -script tests/test_scale_upm.py
 ```
-
-## 開発メモ
-
-- `build.sh` はホスト側では Docker ラッパー、コンテナ内ではビルド本体として動作します。
-- FontForge 依存スクリプトは `fontforge -script` で実行します。
-- fontTools 依存スクリプトは `uv run python` で実行します。
-- `uv run python` から `fontforge` モジュールは直接 import しない前提です。
 
 ## ライセンス
 
-合成フォントの配布ライセンスは SIL Open Font License 1.1 です。上流フォントの権利情報は [LICENSE](LICENSE) を参照してください。
+合成フォントの配布ライセンスは SIL Open Font License 1.1 です。上流フォントの権利表記を含む全文は [LICENSE](LICENSE) を参照してください。
